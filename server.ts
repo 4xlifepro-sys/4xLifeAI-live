@@ -131,20 +131,32 @@ async function readVisibleChartHeaderData(ai: any, image1: ChartImage, image2: C
     { inlineData: { mimeType: image1.mimeType, data: image1.data } },
   ];
   if (image2) parts.push({ inlineData: { mimeType: image2.mimeType, data: image2.data } });
+  let response: any;
   try {
-    const response = await ai.models.generateContent({
+    response = await ai.models.generateContent({
       model: 'gemini-2.5-pro',
       contents: [{ role: 'user', parts }],
       config: { temperature: 0, responseMimeType: 'application/json' },
     });
+  } catch {
+    console.warn('[CHART HEADER] AI request failed.');
+    return { image1: null, image2: null, image1Close: null, image2Close: null };
+  }
+  try {
     const result = JSON.parse(response.text || '{}');
-    return {
+    const header = {
       image1: normalizeVisibleTimeframe(result.image1?.timeframe),
       image2: image2 ? normalizeVisibleTimeframe(result.image2?.timeframe) : null,
       image1Close: normalizeVisiblePrice(result.image1?.close),
       image2Close: image2 ? normalizeVisiblePrice(result.image2?.close) : null,
     };
+    if (!header.image1) console.warn('[CHART HEADER] Image 1 timeframe is unreadable.');
+    if (!header.image1Close) console.warn('[CHART HEADER] Image 1 closing price is unreadable.');
+    if (image2 && !header.image2) console.warn('[CHART HEADER] Image 2 timeframe is unreadable.');
+    if (image2 && !header.image2Close) console.warn('[CHART HEADER] Image 2 closing price is unreadable.');
+    return header;
   } catch {
+    console.warn('[CHART HEADER] AI response was not valid JSON.');
     return { image1: null, image2: null, image1Close: null, image2Close: null };
   }
 }

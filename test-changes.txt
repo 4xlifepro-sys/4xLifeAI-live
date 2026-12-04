@@ -1,0 +1,1 @@
+2026-12-04 — Test branch only: added privacy-safe diagnostics for chart-header reading and mocked reader checks. Reason: the closing-price reader can return N/A without showing which step failed. The real AI image-reading cause and fix are not yet verified; nothing has been deployed.
