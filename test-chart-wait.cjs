@@ -1,0 +1,32 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const ts = require('typescript');
+const React = require('react');
+const { renderToStaticMarkup } = require('react-dom/server');
+
+const source = fs.readFileSync('src/pages/ChartAnalyzer.tsx', 'utf8');
+const start = source.indexOf('            {/* Trade Decision Card */}');
+const end = source.indexOf('            {/* News Bias strip', start);
+assert.ok(start >= 0 && end > start);
+const jsx = source.slice(start, end);
+const code = ts.transpileModule(`function render(result) {
+  const icon = () => null;
+  const getTradeBadge = trade => ({ label: trade, icon, bg: '', text: '', border: '' });
+  const getConfidenceColor = () => '', getConfidenceBg = () => '', getConfidenceLabel = () => 'Strong';
+  const getTrendColor = () => '', cn = (...values) => values.filter(Boolean).join(' ');
+  const Shield = icon, copiedValue = null, copyToClipboard = () => {};
+  return <div>${jsx}</div>;
+}`, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
+const render = new Function('React', `${code}; return render;`)(React);
+const result = { trade: 'WAIT', confidence: 75, screenshotMarketPrice: 'N/A', warnings: 'Entry blocked', instrument: 'XAUUSD', timeframe: '5M', trend: 'Bullish', marketStructure: 'Up', support: '1', resistance: '2', entry: '1', stopLoss: '2', tp1: '3', tp2: '4', tp3: '5', riskReward: '1:3' };
+const wait = renderToStaticMarkup(render(result));
+assert.match(wait, /WAIT/);
+assert.match(wait, /closing price or timeframe could not be verified/);
+assert.doesNotMatch(wait, /Confidence Score|75%|Strong|Trade Levels|Stop Loss|TP1/);
+const otherWait = renderToStaticMarkup(render({ ...result, screenshotMarketPrice: '3640.13', warnings: 'The two timeframes disagree.' }));
+assert.match(otherWait, /The two timeframes disagree/);
+const buy = renderToStaticMarkup(render({ ...result, trade: 'BUY', screenshotMarketPrice: '3640.13' }));
+assert.match(buy, /Confidence Score/);
+assert.match(buy, /75%/);
+assert.match(buy, /Trade Levels/);
+console.log('WAIT display checks passed.');
