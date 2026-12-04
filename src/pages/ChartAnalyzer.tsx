@@ -497,21 +497,32 @@ export default function ChartAnalyzer() {
                   </p>
                 </div>
               </div>
-              <div className="text-right">
-                <p className="text-xs font-bold uppercase tracking-widest text-slate-400">Confidence Score</p>
-                <p className={cn("text-4xl font-black", getConfidenceColor(result.confidence))}>
-                  {result.confidence}%
-                </p>
-                <p className={cn("text-xs font-semibold mt-1", getConfidenceColor(result.confidence))}>
-                  {getConfidenceLabel(result.confidence)}
-                </p>
-              </div>
+              {result.trade.toUpperCase() !== 'WAIT' && (
+                <div className="text-right">
+                  <p className="text-xs font-bold uppercase tracking-widest text-slate-400">Confidence Score</p>
+                  <p className={cn("text-4xl font-black", getConfidenceColor(result.confidence))}>
+                    {result.confidence}%
+                  </p>
+                  <p className={cn("text-xs font-semibold mt-1", getConfidenceColor(result.confidence))}>
+                    {getConfidenceLabel(result.confidence)}
+                  </p>
+                </div>
+              )}
             </div>
 
-            {/* Confidence Bar */}
-            <div className="w-full bg-slate-700/50 rounded-full h-2.5 overflow-hidden border border-slate-600/50">
-              <div className={cn("h-full rounded-full transition-all duration-1000 shadow-lg", getConfidenceBg(result.confidence))} style={{ width: `${result.confidence}%` }}></div>
-            </div>
+            {result.trade.toUpperCase() === 'WAIT' ? (
+              <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl p-4 text-sm text-amber-200" role="status">
+                {(!result.screenshotMarketPrice || result.screenshotMarketPrice === 'N/A')
+                  ? 'The closing price or timeframe could not be verified. Zoom in on the chart header and try again.'
+                  : result.warnings && result.warnings.trim().toLowerCase() !== 'none'
+                    ? result.warnings
+                    : 'A trade could not be confirmed. Check the chart and try again.'}
+              </div>
+            ) : (
+              <div className="w-full bg-slate-700/50 rounded-full h-2.5 overflow-hidden border border-slate-600/50">
+                <div className={cn("h-full rounded-full transition-all duration-1000 shadow-lg", getConfidenceBg(result.confidence))} style={{ width: `${result.confidence}%` }}></div>
+              </div>
+            )}
 
             {/* Quick Info Grid */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -551,7 +562,7 @@ export default function ChartAnalyzer() {
               </div>
             </div>
 
-            {/* Trade Levels */}
+            {result.trade.toUpperCase() !== 'WAIT' && (
             <div className="bg-slate-800/60 border border-slate-700/50 rounded-2xl p-6 space-y-5 backdrop-blur-sm">
               <div className="flex items-center justify-between mb-6">
                 <div className="flex items-center gap-3">
@@ -582,15 +593,6 @@ export default function ChartAnalyzer() {
               </p>
               <p className="text-xs text-slate-500">Entry is locked to the active candle’s C close in the lowest-timeframe chart header. Screenshot close: {result.screenshotMarketPrice || 'Unavailable'}.</p>
 
-              {result.trade.toUpperCase() === 'WAIT' && (
-                <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl p-3 flex items-start gap-2.5">
-                  <span className="text-base leading-none mt-0.5">⏸️</span>
-                  <p className="text-xs sm:text-sm text-amber-200 leading-relaxed">
-                    <span className="font-bold text-amber-300">PLANNED — not active.</span> Do NOT trade now. This plan triggers only if price reaches the Entry level below.
-                  </p>
-                </div>
-              )}
-
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
                 {[
                   { label: 'Entry (Chart)', value: result.entry, color: 'text-white', bg: 'bg-slate-700/50' },
@@ -620,6 +622,7 @@ export default function ChartAnalyzer() {
                 </div>
               </div>
             </div>
+            )}
 
             {/* News Bias strip — one line, tap to expand */}
             {isAdmin && result.trade.toUpperCase() !== 'WAIT' && (
