@@ -513,7 +513,7 @@ export default function ChartAnalyzer() {
             {result.trade.toUpperCase() === 'WAIT' ? (
               <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl p-4 text-sm text-amber-200" role="status">
                 {(!result.screenshotMarketPrice || result.screenshotMarketPrice === 'N/A')
-                  ? 'The closing price or timeframe could not be verified. Zoom in on the chart header and try again.'
+                  ? 'The app could not verify the screenshot price. Please try again and do not trade based on this result.'
                   : result.warnings && result.warnings.trim().toLowerCase() !== 'none'
                     ? result.warnings
                     : 'A trade could not be confirmed. Check the chart and try again.'}
