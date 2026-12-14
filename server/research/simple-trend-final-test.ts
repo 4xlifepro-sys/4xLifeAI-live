@@ -1,4 +1,4 @@
-import type { Candle } from '../src/types.js';
+import type { Candle } from '../../src/types.js';
 
 // ---------------------------------------------------------------------------
 // ULTRA-SIMPLE FOREX TREND STRATEGY

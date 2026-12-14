@@ -3,6 +3,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Cpu, Send, RotateCcw, X, User } from 'lucide-react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import { supabase } from '../lib/supabase';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -85,11 +86,15 @@ export default function AICoach() {
     setIsTyping(true);
 
     try {
+      if (!supabase) throw new Error('Sign-in is not configured. Please contact support.');
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error('Please sign in again to use AI Coach.');
       const res = await fetch('/api/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session.access_token}` },
         body: JSON.stringify({ prompt: userInput, history })
       });
+      if (res.status === 401) throw new Error('Please sign in again to use AI Coach.');
       const data = await res.json();
       
       if (data.success) {
@@ -129,7 +134,7 @@ export default function AICoach() {
         const errorMessage: Message = {
             id: (Date.now() + 1).toString(),
             role: 'assistant',
-            content: "**Network Error**: Unable to reach the AI Coach at this time."
+            content: e?.message === 'Please sign in again to use AI Coach.' || e?.message === 'Sign-in is not configured. Please contact support.' ? e.message : "**Network Error**: Unable to reach the AI Coach at this time."
         };
         setMessages(prev => [...prev, errorMessage]);
     } finally {

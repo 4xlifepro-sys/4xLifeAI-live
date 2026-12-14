@@ -1,5 +1,7 @@
-import type { Candle } from '../src/types.js';
+import type { Candle as SharedCandle } from '../../src/types.js';
 import * as fs from 'fs';
+
+type Candle = Omit<SharedCandle, 'timestamp' | 'time'> & { timestamp?: string; time: Date };
 
 // Load cached candle data
 function loadCacheFile(pair: string): Candle[] {

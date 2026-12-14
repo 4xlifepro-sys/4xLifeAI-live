@@ -1075,14 +1075,17 @@ async function startServer() {
   const runtimeReferralBalances: Record<string, any> = {};
 
   const requireAuth = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader) return res.status(401).json({ error: "Missing authorization header" });
-    const token = authHeader.replace('Bearer ', '');
-    const { data: { user }, error } = await supabase.auth.getUser(token);
-    if (error || !user) return res.status(401).json({ error: "Invalid token" });
-    
-    (req as any).user = user;
-    next();
+    const token = req.headers.authorization?.match(/^Bearer\s+(\S+)$/i)?.[1];
+    if (!token) return res.status(401).json({ error: "Sign in required" });
+    if (!supabase) return res.status(503).json({ error: "Authentication is unavailable" });
+    try {
+      const { data: { user }, error } = await supabase.auth.getUser(token);
+      if (error || !user) return res.status(401).json({ error: "Invalid token" });
+      (req as any).user = user;
+      next();
+    } catch {
+      return res.status(503).json({ error: "Authentication is unavailable" });
+    }
   };
 
   app.get("/api/auth/admin-status", requireAuth, async (req, res) => {
@@ -2035,7 +2038,7 @@ async function startServer() {
     res.json({ success: true });
   });
 
-  app.post("/api/chat", async (req, res) => {
+  app.post("/api/chat", requireAuth, async (req, res) => {
     try {
       const { prompt, history } = req.body;
       
@@ -2072,7 +2075,7 @@ async function startServer() {
   });
 
   // AI Chart Analyzer Endpoint
-  app.post("/api/chart-analyzer", async (req, res) => {
+  app.post("/api/chart-analyzer", requireAuth, async (req, res) => {
     try {
       const { imageBase64, chartType, imageBase64_2, timezone, timeframeImageBase64, timeframeImageBase64_2 } = req.body;
       

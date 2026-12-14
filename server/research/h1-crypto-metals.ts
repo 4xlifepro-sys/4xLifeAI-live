@@ -1,4 +1,4 @@
-import type { Candle } from '../src/types.js';
+import type { Candle } from '../../src/types.js';
 
 // ---------------------------------------------------------------------------
 // H1 TREND-FOLLOWING BREAKOUT for METALS + CRYPTO (catch big trends).

@@ -90,6 +90,7 @@ interface RecentSignal {
 }
 
 interface DashboardData {
+  isAdmin?: boolean;
   brand: string;
   tagline: string;
   session: string; // "LONDON SESSION"
@@ -375,7 +376,7 @@ export default function Dashboard({ data }: { data?: DashboardData }) {
       </div>
 
       <main className="x4-main">
-        {data.isAdmin && (
+        {d.isAdmin && (
           <button type="button" className="x4-clear-signals" onClick={clearActiveSignals} disabled={clearState === "CLEARING..."}>
             {clearState || "CLEAR ACTIVE SIGNALS — START FRESH"}
           </button>

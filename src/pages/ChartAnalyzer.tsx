@@ -206,12 +206,26 @@ export default function ChartAnalyzer() {
         timeframeImageBase64_2,
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
-      let res = await fetch('/api/chart-analyzer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: requestBody });
+      if (!supabase) {
+        setError('Sign-in is not configured. Please contact support.');
+        return;
+      }
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) {
+        setError('Please sign in again to analyze a chart.');
+        return;
+      }
+      const headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session.access_token}` };
+      let res = await fetch('/api/chart-analyzer', { method: 'POST', headers, body: requestBody });
       
       if (res.status === 503) {
         setAnalysisStep(analysisStep);
         await new Promise(r => setTimeout(r, 3000));
-        res = await fetch('/api/chart-analyzer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: requestBody });
+        res = await fetch('/api/chart-analyzer', { method: 'POST', headers, body: requestBody });
+      }
+      if (res.status === 401) {
+        setError('Please sign in again to analyze a chart.');
+        return;
       }
       
       const data = await res.json();

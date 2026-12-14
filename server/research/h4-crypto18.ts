@@ -1,4 +1,4 @@
-import type { Candle } from '../src/types.js';
+import type { Candle } from '../../src/types.js';
 
 // H4 TREND-FOLLOWING BREAKOUT - ALL CRYPTO (18) + METALS (2)
 // Reads _4h_6m.json directly (full 6 months). H4 = biggest moves = best vs costs.

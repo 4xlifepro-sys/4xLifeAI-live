@@ -1,4 +1,4 @@
-import type { Candle } from '../src/types.js';
+import type { Candle } from '../../src/types.js';
 
 // ---------------------------------------------------------------------------
 // NEW ISOLATED STRATEGY: Volatility Squeeze Breakout (fixed 2R target)

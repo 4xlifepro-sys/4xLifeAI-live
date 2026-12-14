@@ -1,4 +1,4 @@
-import type { Candle } from '../src/types.js';
+import type { Candle } from '../../src/types.js';
 
 // ---------------------------------------------------------------------------
 // NEW: H1 TREND-PULLBACK for FOREX (aggregated from M5). Bigger timeframe =

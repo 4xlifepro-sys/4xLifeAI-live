@@ -1,9 +1,11 @@
 export interface Candle {
   timestamp: string;
+  time?: string;
   open: number;
   high: number;
   low: number;
   close: number;
+  volume?: number;
 }
 
 export interface MarketState {
@@ -32,6 +34,7 @@ export interface Signal {
   id: string;
   pair: string;
   direction: 'LONG' | 'SHORT' | 'BUY' | 'SELL';
+  signal?: 'BUY' | 'SELL';
   bias: string; // e.g., 'BULLISH', 'BEARISH'
   score: number;
   tier: 'Strong' | 'Good' | 'Valid' | 'Reject';

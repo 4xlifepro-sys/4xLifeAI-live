@@ -1,4 +1,4 @@
-import type { Candle } from '../src/types.js';
+import type { Candle } from '../../src/types.js';
 
 // ---------------------------------------------------------------------------
 // FOREX TREND-BREAKOUT: Adapted from proven metals trend-breakout engine

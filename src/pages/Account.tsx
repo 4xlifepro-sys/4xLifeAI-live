@@ -260,7 +260,7 @@ export default function Account() {
             </div>
             <button
               onClick={async () => {
-                const ok = await dialog.confirm({
+                const ok = await dialog.showConfirm({
                   title: 'Sign Out',
                   message: 'Are you sure you want to log out?',
                   confirmText: 'Log Out',
