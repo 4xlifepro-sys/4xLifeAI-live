@@ -11,6 +11,7 @@ const { validateChartEvidence } = await import('./server/chart-evidence-validato
 const { registerChartAnalysisRoute } = await import('./server/chart-analysis-route.ts');
 const { readScreenshotEvidence } = await import('./server/screenshot-reader.ts');
 const { decideScreenshotTrade } = await import('./server/screenshot-strategy.ts');
+const { formatChartAnalysisResponse } = await import('./server/chart-analysis-response.ts');
 
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nm9sAAAAASUVORK5CYII=';
 const validRequest = { imageBase64: png, imageBase64_2: png };
@@ -70,10 +71,16 @@ test('one Gemini request receives both screenshots and returns NO TRADE without 
     assert.equal(response.status, 200);
     const payload = await response.json();
     assert.equal(payload.success, true);
-    assert.equal(payload.analysis.trade, 'NO TRADE');
-    assert.equal(payload.analysis.entry, null);
-    assert.equal(payload.analysis.stopLoss, null);
-    assert.deepEqual(payload.analysis.evidence.charts.map(chart => chart.timeframe), ['1H', '15M']);
+    assert.deepEqual(Object.keys(payload.analysis).sort(), ['decision', 'reason', 'screenshots']);
+    assert.equal(payload.analysis.decision, 'NO TRADE');
+    assert.match(payload.analysis.reason, /BUY and SELL are disabled/);
+    assert.deepEqual(payload.analysis.screenshots.map(chart => chart.timeframe), ['1H', '15M']);
+    assert.deepEqual(payload.analysis.screenshots.map(chart => chart.instrument), ['EURUSD', 'EURUSD']);
+    assert.equal(payload.analysis.screenshots[0].visiblePrices[0].value, 1.0825);
+    assert.equal(payload.analysis.screenshots[0].visiblePrices[0].source, 'CANDLE_CLOSE');
+    assert.equal('marketStructure' in payload.analysis, false);
+    assert.equal('support' in payload.analysis, false);
+    assert.equal('calendar' in payload.analysis, false);
   });
   assert.equal(calls, 1);
   const parts = sentRequest.contents[0].parts;
@@ -115,6 +122,17 @@ test('timed out Gemini request is surfaced as unavailable', async () => {
   const pending = new Promise(() => {});
   const checked = validateChartAnalysisRequest(validRequest);
   await assert.rejects(() => readScreenshotEvidence({ models: { generateContent: async () => pending } }, checked.images, 5), error => error.name === 'GeminiTimeoutError');
+});
+
+test('chart analyzer only renders the validated no-trade screenshot contract', () => {
+  const source = readFileSync(new URL('./src/pages/ChartAnalyzer.tsx', import.meta.url), 'utf8');
+  assert.match(source, /isAnalysisResult\(data\.analysis\)/);
+  assert.match(source, /result\.screenshots\.map/);
+  assert.doesNotMatch(source, /Timeframes aligned|No high-impact news|\bWAIT\b|\btrend\b|\bmomentum\b|\bbreakout\b|\bpullback\b|marketStructure|support:|resistance:|result\.reasoning|result\.warnings|result\.evidence|calendar|result\.screenshots\.map\([^)]*\.structure/);
+  assert.match(source, /Screenshot details/);
+  assert.match(source, /!screenshot\.instrument &&/);
+  assert.match(source, /!screenshot\.timeframe &&/);
+  assert.match(source, /\{result\.reason\}/);
 });
 
 test('server runtime no longer contains the legacy chart or calendar decision path', () => {

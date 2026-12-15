@@ -166,7 +166,7 @@ test('admin signal-generation pages stay unavailable and dashboard hides automat
   assert.equal(existsSync(new URL('./src/components/StrategyMarketPanel.tsx', import.meta.url)), false);
   const analyzer = readFileSync(new URL('./src/pages/ChartAnalyzer.tsx', import.meta.url), 'utf8');
   assert.match(analyzer, /Upload exactly two chart screenshots/);
-  assert.match(analyzer, /Both screenshots are read together/);
+  assert.match(analyzer, /Both screenshots are checked together/);
   assert.match(analyzer, /imageBase64_2: selectedImage2/);
   assert.doesNotMatch(analyzer, /CHART_ANALYSIS_TEMPORARILY_UNAVAILABLE = true/);
   const dashboard = readFileSync(new URL('./src/components/InstitutionalDashboard.tsx', import.meta.url), 'utf8');
