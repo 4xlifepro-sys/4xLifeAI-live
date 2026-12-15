@@ -1788,9 +1788,11 @@ async function startServer() {
 
   app.listen(Number(PORT), "0.0.0.0", () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
-    void ensureAdminUser().catch(error => console.error('[AUTH] Admin bootstrap failed:', error?.message || error));
-    void startExistingSignalTracker().catch(error => console.error('[TRACKER] Existing-signal tracker failed to start:', error?.message || error));
-    startSessionMessaging();
+    if (process.env.STAGING_SAFE_MODE !== 'true') {
+      void ensureAdminUser().catch(error => console.error('[AUTH] Admin bootstrap failed:', error?.message || error));
+      void startExistingSignalTracker().catch(error => console.error('[TRACKER] Existing-signal tracker failed to start:', error?.message || error));
+      startSessionMessaging();
+    }
   });
 }
 
