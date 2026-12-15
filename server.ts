@@ -333,13 +333,6 @@ async function startServer() {
   // Initialize the internal analysis provider
   const ai = process.env.GEMINI_API_KEY ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }) : null;
 
-  await ensureAdminUser();
-
-  await startExistingSignalTracker();
-
-  // Start session-based motivational messaging (every 4-6 hours during trading sessions)
-  startSessionMessaging();
-
   app.disable('x-powered-by');
 
   // Security headers (browser protections; improves securityheaders.com grade)
@@ -1795,6 +1788,9 @@ async function startServer() {
 
   app.listen(Number(PORT), "0.0.0.0", () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
+    void ensureAdminUser().catch(error => console.error('[AUTH] Admin bootstrap failed:', error?.message || error));
+    void startExistingSignalTracker().catch(error => console.error('[TRACKER] Existing-signal tracker failed to start:', error?.message || error));
+    startSessionMessaging();
   });
 }
 
