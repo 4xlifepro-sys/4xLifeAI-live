@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from "react";
 import { supabase } from "../lib/supabase";
-import StrategyMarketPanel from './StrategyMarketPanel';
 import { useEffect } from "react";
 
 /**
@@ -90,6 +89,7 @@ interface RecentSignal {
 }
 
 interface DashboardData {
+  isAdmin?: boolean;
   brand: string;
   tagline: string;
   session: string; // "LONDON SESSION"
@@ -417,9 +417,6 @@ export default function Dashboard({ data }: { data?: DashboardData }) {
             foot="Target profit ratio"
           />
         </section>
-
-        {/* ---------------- Automatic strategy ---------------- */}
-        <StrategyMarketPanel />
 
         {/* ---------------- Active signals ---------------- */}
         <section className="x4-section">

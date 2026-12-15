@@ -44,7 +44,7 @@ export default function Trades() {
     );
   }
 
-  const { openTrades, closedTrades, tradeStats, telemetry } = data;
+  const { openTrades, closedTrades, tradeStats } = data;
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6 w-full">
@@ -53,9 +53,9 @@ export default function Trades() {
             <Activity className="w-6 h-6 text-blue-500" />
             V5 QUANT CONSOLE
          </h1>
-         <div className="flex items-center gap-2 bg-[#11141A] px-3 py-1.5 rounded-full border border-green-500/20">
-            <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
-            <span className="text-xs font-medium text-green-400">TELEMETRY LIVE</span>
+         <div className="flex items-center gap-2 bg-[#11141A] px-3 py-1.5 rounded-full border border-amber-500/20">
+            <div className="w-2 h-2 rounded-full bg-amber-500" />
+            <span className="text-xs font-medium text-amber-300">SIGNAL GENERATION OFF · TRACKING EXISTING SIGNALS</span>
          </div>
       </div>
 
@@ -68,15 +68,8 @@ export default function Trades() {
         <StatCard title="Expectancy" value={`${tradeStats.expectancy.toFixed(2)} pips`} icon={<Target className="w-5 h-5 text-purple-500" />} />
       </div>
 
-      {/* TELEMETRY */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-4">
-         <MetricCard title="Telegram Pushes" value={telemetry.telegramPushes} />
-         <MetricCard title="Duplicate Blocks" value={telemetry.duplicateEvents} />
-         <MetricCard title="API Recoveries" value={telemetry.rateLimitRecoveries} />
-         <MetricCard title="Avg Cycle" value={`${(telemetry.averageCycleDuration / 1000).toFixed(1)}s`} />
-         <MetricCard title="Uptime" value={formatDuration(0, telemetry.scannerUptime)} />
-         <MetricCard title="Last Signal" value={telemetry.lastSignalTimestamp ? new Date(telemetry.lastSignalTimestamp).toLocaleTimeString() : 'N/A'} />
-         <MetricCard title="Last Trade" value={telemetry.lastTradeTimestamp ? new Date(telemetry.lastTradeTimestamp).toLocaleTimeString() : 'N/A'} />
+      <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 px-4 py-3 text-sm text-amber-200">
+        Automatic signal generation is off. This page displays historical signals and tracks existing active signals only.
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -219,15 +212,6 @@ function StatCard({ title, value, icon }: { title: string, value: string, icon: 
           {icon}
        </div>
        <div className="text-2xl font-bold text-white tracking-tight">{value}</div>
-    </div>
-  );
-}
-
-function MetricCard({ title, value }: { title: string, value: string | number }) {
-  return (
-    <div className="bg-[#11141A]/50 border border-[#202735]/50 rounded-lg p-3 flex flex-col gap-1">
-       <span className="text-[#5D6B80] text-[10px] font-bold uppercase tracking-wider">{title}</span>
-       <span className="text-sm font-mono text-white">{value}</span>
     </div>
   );
 }

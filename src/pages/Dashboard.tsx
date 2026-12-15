@@ -9,8 +9,6 @@ export default function Dashboard() {
   const [rawPrices, setRawPrices] = useState<any>(null);
   const [allSignals, setAllSignals] = useState<any[]>([]);
   const [closedSignals, setClosedSignals] = useState<any[]>([]);
-  const [scannerState, setScannerState] = useState<any>({ stats: null, marketStates: [], prices: {} });
-  const [loading, setLoading] = useState(true);
   const fallbackPrices = {
     prices: [],
     cached: true
@@ -70,51 +68,15 @@ export default function Dashboard() {
     return () => { mounted = false; clearInterval(si); if (ch) supabase!.removeChannel(ch); };
   }, []);
 
-  // Stream scanner state from server SSE
-  useEffect(() => {
-    let timeout: NodeJS.Timeout;
-    const es = new EventSource('/api/stream');
-    
-    // Safety timeout: if SSE doesn't respond in 10s, show dashboard anyway
-    timeout = setTimeout(() => {
-      setLoading(false);
-    }, 3000);
-    
-    es.onmessage = (e) => {
-      try { 
-        setScannerState(p => ({ ...p, ...JSON.parse(e.data) })); 
-        setLoading(false); 
-        clearTimeout(timeout);
-      } catch {}
-    };
-    es.onerror = () => {
-      setLoading(false);
-      clearTimeout(timeout);
-    };
-    return () => { 
-      clearTimeout(timeout);
-      es.close(); 
-    };
-  }, []);
-
-  // Kept in sync with server/scanner.ts APPROVED_PAIRS (9-pair roster:
-  // XAUUSD + 5 forex majors + 3 crypto; Oil excluded, Silver/BNB dropped).
-  // If this list is stale, Today Signal / Recent History silently drop
-  // the new pairs' signals.
-  const PAIRS = [
-    'XAUUSD',
-    'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD',
-    'BTCUSD', 'ETHUSD', 'SOLUSD',
-  ];
-
   const dashboardData = useMemo(() => {
     const safeRawPrices = rawPrices || fallbackPrices;
 
-    const prices = scannerState.prices || {};
-    const marketStates = (scannerState.marketStates || []).filter((s: any) => PAIRS.includes(s.pair));
+    const prices = Object.fromEntries((safeRawPrices.prices || [])
+      .filter((item: any) => item?.pair && Number.isFinite(Number(item.price)))
+      .map((item: any) => [item.pair, Number(item.price)]));
 
-    const active = allSignals.filter(s => PAIRS.includes(s.pair) && s.is_active !== false && ['LIVE', 'TP1_HIT', 'TP2_HIT'].includes(s.status));
-    const closed = [...closedSignals, ...allSignals.filter(s => PAIRS.includes(s.pair) && (s.is_active === false || ['CLOSED', 'TP3_HIT', 'STOP_LOSS_HIT'].includes(s.status)))];
+    const active = allSignals.filter(s => s.is_active !== false && ['LIVE', 'TP1_HIT', 'TP2_HIT'].includes(s.status));
+    const closed = [...closedSignals, ...allSignals.filter(s => s.is_active === false || ['CLOSED', 'TP3_HIT', 'STOP_LOSS_HIT'].includes(s.status))];
 
     // Deduplicate by id
     const uniqueClosed = Array.from(new Map(closed.map(s => [s.id, s])).values());
@@ -224,7 +186,7 @@ export default function Dashboard() {
     });
 
     const latestSignals = [...allSignals]
-      .filter(s => PAIRS.includes(s.pair) && s.status !== 'REJECTED' && s.tier !== 'Reject')
+      .filter(s => s.status !== 'REJECTED' && s.tier !== 'Reject')
       .sort((a, b) => new Date(b.created_at || b.timestamp || '').getTime() - new Date(a.created_at || a.timestamp || '').getTime())
       .slice(0, 5)
       .map(s => ({
@@ -290,31 +252,9 @@ export default function Dashboard() {
 
     const adapted = adaptCtraderData(safeRawPrices, overrides);
 
-    // Replace inferred trend with real scanner bias
-    adapted.watchlist.forEach(group => {
-      group.items.forEach(item => {
-        const ms = marketStates.find((m: any) => m.pair === item.pair);
-        if (ms?.direction === 'LONG') item.trend = 'BULL';
-        else if (ms?.direction === 'SHORT') item.trend = 'BEAR';
-        else item.trend = 'NEUTRAL';
-      });
-    });
-
     adapted.clockUtc = new Date().toISOString().slice(11, 19) + ' UTC';
     return adapted;
-  }, [rawPrices, allSignals, scannerState]);
-
-  if (loading) {
-    return (
-      <div style={{ minHeight: '100vh', background: '#08090b', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        <div style={{ textAlign: 'center' }}>
-          <div className="loading-spinner" style={{ width: 36, height: 36, border: '2px solid #1f242c', borderTopColor: '#4fd1e8', borderRadius: '50%', animation: 'spin 0.9s linear infinite', margin: '0 auto 16px' }} />
-          <div style={{ color: '#7c8794', fontSize: 13, fontFamily: "'IBM Plex Mono', monospace" }}>Initializing terminal...</div>
-        </div>
-        <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-      </div>
-    );
-  }
+  }, [rawPrices, allSignals]);
 
   return <InstitutionalDashboard data={dashboardData} />;
 }
