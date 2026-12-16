@@ -24,9 +24,11 @@ export interface ChartAnalysisResponse {
 
 export function formatChartAnalysisResponse(result: ScreenshotAnalysis): ChartAnalysisResponse {
   const [first, second] = result.evidence.charts;
-  const reason = result.warnings.length > 0
-    ? 'Screenshot evidence is incomplete, unclear, conflicting, or could not be validated. No trade levels are available.'
-    : 'BUY and SELL are disabled in this release. No trade levels are available.';
+  const reason = [
+    'NO TRADE is the only result in this version. BUY and SELL are disabled, even when screenshot details are readable.',
+    'The details below are text Gemini recognized; they do not confirm a setup. No entry, stop-loss, or targets are generated.',
+    result.warnings.length > 0 ? 'Some screenshot details could not be verified.' : '',
+  ].filter(Boolean).join(' ');
 
   return {
     success: true,
