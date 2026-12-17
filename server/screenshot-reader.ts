@@ -100,6 +100,13 @@ function isIncompleteEvidence(evidence: ScreenshotEvidence): boolean {
   return charts[0].instrument !== charts[1].instrument || !charts.some(chart => chart.timeframe === '1H') || !charts.some(chart => chart.timeframe === '15M');
 }
 
+export class GeminiInvalidJsonError extends Error {
+  constructor() {
+    super('Gemini returned invalid JSON after one retry.');
+    this.name = 'GeminiInvalidJsonError';
+  }
+}
+
 function parseEvidence(text: string | null | undefined): ScreenshotEvidence | null {
   if (typeof text !== 'string' || !text.trim()) return null;
   try {
@@ -144,8 +151,12 @@ export async function readScreenshotEvidence(
       };
       const response = await ai.models.generateContent(request);
       const evidence = parseEvidence(response.text);
-      if (evidence && !isIncompleteEvidence(evidence)) return evidence;
-      if (attempt === 1) return evidence ?? emptyEvidence();
+      if (!evidence) {
+        if (attempt === 1) throw new GeminiInvalidJsonError();
+        continue;
+      }
+      if (!isIncompleteEvidence(evidence)) return evidence;
+      if (attempt === 1) return evidence;
     }
     return emptyEvidence();
   };

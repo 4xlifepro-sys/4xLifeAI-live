@@ -8,7 +8,7 @@ process.env.GEMINI_API_KEY = 'fake-screenshot-test-key';
 
 const { validateChartAnalysisRequest } = await import('./server/chart-analysis-request.ts');
 const { validateChartEvidence } = await import('./server/chart-evidence-validator.ts');
-const { registerChartAnalysisRoute } = await import('./server/chart-analysis-route.ts');
+const { classifyGeminiFailure, safeGeminiDiagnosticMessage, registerChartAnalysisRoute } = await import('./server/chart-analysis-route.ts');
 const { readScreenshotEvidence } = await import('./server/screenshot-reader.ts');
 const { decideScreenshotTrade, isLimitOrderExpired, isLimitOrderInvalidated, managementPlan, validateTradeLevels } = await import('./server/screenshot-strategy.ts');
 const { summarizeChartAnalysisLogs } = await import('./server/chart-analysis-store.ts');
@@ -494,11 +494,24 @@ test('log table missing, insert returns failure, or insert throws without blocki
 });
 
 
+test('Gemini failures receive safe diagnostic categories without exposing provider messages', async () => {
+  assert.equal(classifyGeminiFailure({ name: 'GeminiTimeoutError' }).code, 'GEMINI_TIMEOUT');
+  assert.equal(classifyGeminiFailure({ name: 'GeminiInvalidJsonError' }).code, 'GEMINI_INVALID_JSON');
+  assert.equal(classifyGeminiFailure({ status: 429 }).code, 'GEMINI_QUOTA_EXCEEDED');
+  assert.equal(classifyGeminiFailure({ status: 401 }).code, 'GEMINI_KEY_REJECTED');
+  assert.equal(classifyGeminiFailure({ status: 404 }).code, 'GEMINI_MODEL_NOT_FOUND');
+  assert.equal(classifyGeminiFailure({ status: 400, message: 'responseSchema was rejected' }).code, 'GEMINI_SCHEMA_REJECTED');
+  assert.equal(classifyGeminiFailure({ status: 400, message: 'invalid image payload' }).code, 'GEMINI_REQUEST_REJECTED');
+  assert.equal(classifyGeminiFailure({ status: 503 }).code, 'GEMINI_PROVIDER_ERROR');
+  assert.equal(safeGeminiDiagnosticMessage({ message: 'API key not valid: AIza123456789012345678901234567890' }), 'API key not valid: [REDACTED]');
+});
+
 test('malformed JSON, provider failure, and timeout have no alternate AI fallback', async () => {
   const checked = validateChartAnalysisRequest(validRequest);
-  const malformed = await readScreenshotEvidence({ models: { generateContent: async () => ({ text: 'not-json' }) } }, checked.images);
-  assert.ok(malformed.validationIssues.length > 0);
-  assert.equal(decideScreenshotTrade(malformed).decision, 'NO_TRADE');
+  await assert.rejects(
+    () => readScreenshotEvidence({ models: { generateContent: async () => ({ text: 'not-json' }) } }, checked.images),
+    error => error.name === 'GeminiInvalidJsonError',
+  );
   const pending = new Promise(() => {});
   await assert.rejects(() => readScreenshotEvidence({ models: { generateContent: async () => pending } }, checked.images, 5), error => error.name === 'GeminiTimeoutError');
   const store = memoryStore();
