@@ -2,7 +2,6 @@ import type { ChartEvidence, Confidence, ManagementStyle, ScreenshotAnalysis, Sc
 import { STRATEGY_VERSION } from './chart-evidence-schema.js';
 
 export const DEFAULT_MANAGEMENT_STYLE: ManagementStyle = 'A';
-export const MAX_SCREENSHOT_AGE_MS = 3 * 60 * 60 * 1000;
 export const LIMIT_EXPIRY_CANDLES = 8;
 const SPIKE_RANGE_MULTIPLIER = 3;
 const MARKET_LEVEL_RANGE_FRACTION = 0.2;
@@ -19,9 +18,11 @@ function getChartByTimeframe(evidence: ScreenshotEvidence, timeframe: string): C
 }
 
 function orderedSwings(chart: ChartEvidence | null) {
-  return [...(chart?.swingPoints ?? [])]
-    .filter(point => point.time && Number.isFinite(Date.parse(point.time)))
-    .sort((first, second) => Date.parse(first.time!) - Date.parse(second.time!));
+  const swings = [...(chart?.swingPoints ?? [])].filter(point => Number.isFinite(point.price));
+  if (swings.every(point => point.time && Number.isFinite(Date.parse(point.time)))) {
+    return swings.sort((first, second) => Date.parse(first.time!) - Date.parse(second.time!));
+  }
+  return swings;
 }
 
 function deriveOneHourBias(chart: ChartEvidence | null): TrendBias {
@@ -59,32 +60,43 @@ function candleRange(candle: { high: number; low: number }): number {
 }
 
 function averageClosedCandleRange(chart: ChartEvidence | null): number | null {
-  if (!chart || chart.candles.length < 20) return null;
-  const baseline = chart.candles.slice(-20, -3).map(candleRange);
-  const average = baseline.reduce((sum, range) => sum + range, 0) / baseline.length;
+  if (!chart) return null;
+  if (chart.averageCandleRange !== null && chart.averageCandleRange > 0) return chart.averageCandleRange;
+  const ranges = chart.candles.slice(-30).map(candleRange).filter(range => Number.isFinite(range) && range > 0);
+  if (!ranges.length) return null;
+  const average = ranges.reduce((sum, range) => sum + range, 0) / ranges.length;
   return Number.isFinite(average) && average > 0 ? average : null;
 }
 
 function hasRecentSpike(chart: ChartEvidence | null): boolean {
-  if (!chart || chart.candles.length < 20) return false;
+  if (!chart) return false;
   const average = averageClosedCandleRange(chart);
   if (average === null) return false;
-  return chart.candles.slice(-3).some(candle => candleRange(candle) > average * SPIKE_RANGE_MULTIPLIER);
+  const recentRanges = chart.recentCandleRanges.length ? chart.recentCandleRanges : chart.candles.slice(-3).map(candleRange);
+  return recentRanges.some(range => range > average * SPIKE_RANGE_MULTIPLIER);
 }
 
-function isStale(chartTime: string | null, now: number): boolean {
-  if (!chartTime) return true;
-  const timestamp = Date.parse(chartTime);
-  const age = now - timestamp;
-  return !Number.isFinite(timestamp) || age < -5 * 60_000 || age > MAX_SCREENSHOT_AGE_MS;
+function isStale(screenshotTakenJustNow: boolean): boolean {
+  return !screenshotTakenJustNow;
 }
 
 function describe15m(chart: ChartEvidence | null, structure: TrendBias, spike: boolean): string {
-  if (spike) return 'High volatility evidence in the last three closed 15M candles.';
-  if (!chart || chart.candles.length < 20) return 'Insufficient readable 15M candle evidence.';
-  if (structure === 'bullish') return 'Visible 15M swing highs and lows are rising.';
-  if (structure === 'bearish') return 'Visible 15M swing highs and lows are falling.';
-  return 'Visible 15M swings are mixed or ranging.';
+  if (spike) return 'High volatility estimate in the last three visible 15M candles.';
+  if (!chart) return '15M structure unavailable.';
+  if (structure === 'bullish') return '15M recovering: visible swing highs and lows are rising.';
+  if (structure === 'bearish') return '15M falling: visible swing highs and lows are declining.';
+  return chart.swingPoints.length >= 2 ? 'Visible 15M swings are mixed or ranging.' : '15M swings are approximate or incomplete.';
+}
+
+function nearestSupportResistance(chart: ChartEvidence | null, price: number | null): { support: number | null; resistance: number | null } {
+  if (!chart) return { support: null, resistance: null };
+  const levels = levelsFrom(chart);
+  const supports = levels.filter(level => (level.type === 'SUPPORT' || level.type === 'SWING_LOW') && (price === null || level.price <= price)).map(level => level.price);
+  const resistances = levels.filter(level => (level.type === 'RESISTANCE' || level.type === 'SWING_HIGH') && (price === null || level.price >= price)).map(level => level.price);
+  return {
+    support: supports.length ? Math.max(...supports) : chart.visibleLow,
+    resistance: resistances.length ? Math.min(...resistances) : chart.visibleHigh,
+  };
 }
 
 function commonResult(
@@ -96,10 +108,10 @@ function commonResult(
   symbol: string | null,
   managementStyle: ManagementStyle,
   now: Date,
+  uploadedAt: Date,
 ): ScreenshotAnalysis {
   const chart15m = getChartByTimeframe(evidence, '15M');
-  const screenshotTimes = evidence.charts.map(chart => chart.chartTime).filter((value): value is string => Boolean(value));
-  const screenshotTime = screenshotTimes.length === 2 ? screenshotTimes[0] : null;
+  const screenshotTime = uploadedAt.toISOString();
   return {
     strategyVersion: STRATEGY_VERSION,
     symbol,
@@ -114,13 +126,17 @@ function commonResult(
     takeProfits: [],
     expiryCandles: null,
     invalidation: null,
-    rationale: [],
+    rationale: [...new Set([reason, ...warnings])],
     confidence: 'low',
     warnings: [...new Set(warnings)],
     screenshotTime,
     generatedAt: now.toISOString(),
     managementStyle,
     currentPrice: chart15m?.currentPrice ?? null,
+    supportResistance: nearestSupportResistance(chart15m, chart15m?.currentPrice ?? null),
+    whatWouldMakeThisATrade: reason.includes('context only')
+      ? 'Upload a current chart and leave “Screenshot taken just now” checked.'
+      : 'A readable 15M setup must confirm the 1H direction, with visible entry, stop, and TP1 at 1.5R or better.',
     reason,
   };
 }
@@ -159,7 +175,8 @@ function findStop(chart: ChartEvidence, direction: 'BUY' | 'SELL', entry: number
     .map(candle => direction === 'BUY' ? candle.low : candle.high)
     .filter(price => direction === 'BUY' ? price < nearestSwing : price > nearestSwing)
     .sort((first, second) => direction === 'BUY' ? second - first : first - second);
-  return visibleBufferExtremes[0] ?? null;
+  const averageBuffer = (chart.averageCandleRange ?? averageClosedCandleRange(chart) ?? 0) * 0.1;
+  return visibleBufferExtremes[0] ?? (averageBuffer > 0 ? direction === 'BUY' ? nearestSwing - averageBuffer : nearestSwing + averageBuffer : null);
 }
 
 function findTargets(charts: ChartEvidence[], direction: 'BUY' | 'SELL', entry: number, stop: number): TradeTarget[] {
@@ -199,12 +216,13 @@ function makeTradeResult(
   averageRange: number,
   managementStyle: ManagementStyle,
   now: Date,
+  uploadedAt: Date,
 ): ScreenshotAnalysis {
   const visible = visiblePrices(chart1h, chart15m);
   const selectedTargets = managementStyle === 'C' ? targets.slice(0, 3) : managementStyle === 'D' ? targets.slice(0, 1) : targets.slice(0, 2);
   const check = selectedTargets.length ? validateTradeLevels(direction, entry, stop, selectedTargets[0].price, visible) : { valid: false, reason: 'NO_VISIBLE_TARGET' };
   if (!check.valid || !selectedTargets.length) {
-    return commonResult(evidence, `NO TRADE. ${check.reason || 'No fully validated visible target meets the required risk/reward.'}`, ['A level-order, visible-price, or TP1 risk/reward check failed.'], bias, describe15m(chart15m, structure, false), symbol, managementStyle, now);
+    return commonResult(evidence, `NO TRADE. ${check.reason || 'No fully validated visible target meets the required risk/reward.'}`, ['A level-order, visible-price, or TP1 risk/reward check failed.'], bias, describe15m(chart15m, structure, false), symbol, managementStyle, now, uploadedAt);
   }
 
   const stopDistance = Math.abs(entry - stop);
@@ -219,7 +237,7 @@ function makeTradeResult(
   const invalidation = orderType === 'market'
     ? direction === 'BUY' ? `The idea is invalid if 15M closes below the visible swing stop at ${stop}. Never widen the stop.` : `The idea is invalid if 15M closes above the visible swing stop at ${stop}. Never widen the stop.`
     : direction === 'BUY' ? `Cancel before fill if a closed 15M candle breaks back below the retest level at ${entry}. Never widen the stop.` : `Cancel before fill if a closed 15M candle breaks back above the retest level at ${entry}. Never widen the stop.`;
-  const screenshotTime = evidence.charts.every(chart => chart.chartTime === evidence.charts[0].chartTime) ? evidence.charts[0].chartTime : null;
+  const screenshotTime = uploadedAt.toISOString();
   return {
     strategyVersion: STRATEGY_VERSION,
     symbol,
@@ -248,6 +266,8 @@ function makeTradeResult(
     generatedAt: now.toISOString(),
     managementStyle,
     currentPrice: chart15m.currentPrice,
+    supportResistance: nearestSupportResistance(chart15m, chart15m.currentPrice),
+    whatWouldMakeThisATrade: 'The visible 15M retest and risk levels must remain valid; cancel if the setup level breaks before entry.',
     reason: `${direction} is a Beta idea, not an execution instruction. Verify the visible levels; screenshot prices can become stale.`,
   };
 }
@@ -255,9 +275,11 @@ function makeTradeResult(
 export function decideScreenshotTrade(
   evidence: ScreenshotEvidence,
   _candidateValue?: unknown,
-  options: { managementStyle?: ManagementStyle; now?: Date } = {},
+  options: { managementStyle?: ManagementStyle; now?: Date; uploadedAt?: Date; screenshotTakenJustNow?: boolean } = {},
 ): ScreenshotAnalysis {
   const now = options.now ?? new Date();
+  const uploadedAt = options.uploadedAt ?? now;
+  const screenshotTakenJustNow = options.screenshotTakenJustNow !== false;
   const managementStyle = options.managementStyle ?? configuredManagementStyle();
   const chart1h = getChartByTimeframe(evidence, '1H');
   const chart15m = getChartByTimeframe(evidence, '15M');
@@ -268,37 +290,39 @@ export function decideScreenshotTrade(
   const averageRange = averageClosedCandleRange(chart15m);
   const warnings: string[] = [];
   const invalidEvidence = evidence.validationIssues.length > 0 || !chart1h || !chart15m || !symbol;
-  const staleEvidence = evidence.charts.some(chart => isStale(chart.chartTime, now.getTime()));
+  const staleEvidence = isStale(screenshotTakenJustNow);
 
   if (evidence.validationIssues.length) warnings.push(...evidence.validationIssues);
   if (!chart1h || !chart15m || !symbol) warnings.push('A matching 1H and 15M pair could not be verified.');
-  if (staleEvidence) warnings.push('Screenshot is older than three hours or has a future/invalid chart time; context only.');
+  if (staleEvidence) warnings.push('Screenshot was marked as not taken just now; context only.');
   if (bias === 'range' || bias === 'unclear') warnings.push('The 1H swing sequence does not establish a clear directional bias.');
   if (structure !== 'bullish' && structure !== 'bearish') warnings.push('The 15M swing sequence is mixed or ranging.');
   if (chart1h?.extendedMove === true) warnings.push('The visible 1H move is extended; only a low-confidence retest may qualify.');
   if (spike) warnings.push('One of the last three closed 15M candles is larger than three times the preceding average range.');
 
   const noTradeReason = invalidEvidence
-    ? 'NO TRADE. The screenshots are missing, unreadable, mismatched, or not verifiably aligned.'
+    ? 'NO TRADE. The screenshots are missing, unreadable, mismatched, or required price evidence is invalid.'
     : staleEvidence
-      ? 'NO TRADE. These screenshots are context only because their chart time is stale.'
+      ? 'NO TRADE. These screenshots are context only because of the timing selection or visible chart date.'
       : spike
         ? 'NO TRADE. High volatility is visible; wait for a new 15M structure.'
         : bias === 'range' || bias === 'unclear'
-          ? 'NO TRADE. The 1H swing evidence is mixed or ranging.'
+          ? 'NO TRADE. The visible 1H swing sequence does not establish a directional bias.'
           : !chart1h || !chart15m || !symbol || !averageRange
-            ? 'NO TRADE. Required closed-candle and screenshot evidence is incomplete.'
+            ? 'NO TRADE. A readable 15M range estimate is needed to size the stop safely.'
             : structure !== bias
               ? 'NO TRADE. The 15M structure does not confirm the 1H directional bias.'
               : 'NO TRADE. No visible 15M entry and swing-based risk plan passed every safety check.';
-  const noTrade = () => commonResult(evidence, noTradeReason, warnings, bias, describe15m(chart15m, structure, spike), symbol, managementStyle, now);
+  const noTrade = () => commonResult(evidence, noTradeReason, warnings, bias, describe15m(chart15m, structure, spike), symbol, managementStyle, now, uploadedAt);
 
   if (invalidEvidence || staleEvidence || spike || !chart1h || !chart15m || !symbol || !averageRange) return noTrade();
-  if (bias !== 'bullish' && bias !== 'bearish' || structure !== bias || chart15m.candles.length < 20) return noTrade();
+  if (bias !== 'bullish' && bias !== 'bearish' || structure !== bias) return noTrade();
 
   const direction = bias === 'bullish' ? 'BUY' : 'SELL';
-  const lastCandle = chart15m.candles.at(-1)!;
-  const triggerConfirmed = direction === 'BUY' ? lastCandle.close > lastCandle.open : lastCandle.close < lastCandle.open;
+  const lastCandleDirection = chart15m.candles.length
+    ? chart15m.candles.at(-1)!.close > chart15m.candles.at(-1)!.open ? 'BULLISH' : chart15m.candles.at(-1)!.close < chart15m.candles.at(-1)!.open ? 'BEARISH' : 'DOJI'
+    : chart15m.lastCandleDirection;
+  const triggerConfirmed = direction === 'BUY' ? lastCandleDirection === 'BULLISH' : lastCandleDirection === 'BEARISH';
   if (!triggerConfirmed) return noTrade();
 
   const currentPrice = chart15m.currentPrice;
@@ -329,7 +353,7 @@ export function decideScreenshotTrade(
     if (stopDistance < averageRange * MIN_STOP_RANGE_MULTIPLIER || stopDistance > averageRange * MAX_STOP_RANGE_MULTIPLIER) continue;
     const targets = findTargets([chart15m, chart1h], direction, candidate.entry, stop);
     if (!targets.length) continue;
-    const plan = makeTradeResult(evidence, chart1h, chart15m, symbol, bias, structure, direction, candidate.orderType, candidate.entry, stop, targets, averageRange, managementStyle, now);
+    const plan = makeTradeResult(evidence, chart1h, chart15m, symbol, bias, structure, direction, candidate.orderType, candidate.entry, stop, targets, averageRange, managementStyle, now, uploadedAt);
     if (plan.decision === 'BUY' || plan.decision === 'SELL') return plan;
   }
 
@@ -346,7 +370,7 @@ export function validateTradeLevels(
   if (![entry, stopLoss, takeProfit1].every(price => Number.isFinite(price) && price > 0)) return { valid: false, riskReward: 0, reason: 'LEVEL_NOT_FINITE' };
   const ordered = direction === 'BUY' ? stopLoss < entry && entry < takeProfit1 : stopLoss > entry && entry > takeProfit1;
   if (!ordered) return { valid: false, riskReward: 0, reason: 'LEVEL_ORDER_INVALID' };
-  if (![entry, stopLoss, takeProfit1].every(price => visiblePrices.includes(price))) return { valid: false, riskReward: 0, reason: 'LEVEL_NOT_VISIBLE' };
+  if (![entry, takeProfit1].every(price => visiblePrices.includes(price))) return { valid: false, riskReward: 0, reason: 'LEVEL_NOT_VISIBLE' };
   const riskReward = Math.abs(takeProfit1 - entry) / Math.abs(entry - stopLoss);
   if (riskReward < 1.5) return { valid: false, riskReward, reason: 'TP1_RR_BELOW_1_5' };
   return { valid: true, riskReward, reason: null };

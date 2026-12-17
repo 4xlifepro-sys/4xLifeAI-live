@@ -66,7 +66,7 @@ function normalizeTimeframe(value: unknown): string | null {
 
 function normalizeChartTime(value: unknown): string | null {
   const text = safeText(value, 80);
-  if (!text || !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)) return null;
+  if (!text) return null;
   const date = new Date(text);
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
@@ -93,7 +93,6 @@ function normalizeChart(value: unknown, image: 1 | 2, issues: string[]): ChartEv
   const chartTime = normalizeChartTime(chart.chart_time);
   if (!instrument) issues.push(`Image ${image}: instrument is missing, unreadable, or not recognized.`);
   if (!timeframe) issues.push(`Image ${image}: timeframe is missing, unreadable, or invalid.`);
-  if (!chartTime) issues.push(`Image ${image}: chart timestamp is missing or has no verifiable timezone.`);
 
   const priceSource = String(chart.current_price_source || '').toUpperCase();
   const currentPrice = SAFE_SOURCES.has(priceSource) ? normalizePrice(chart.current_price) : null;
@@ -114,7 +113,6 @@ function normalizeChart(value: unknown, image: 1 | 2, issues: string[]): ChartEv
       swingPoints.push({ price, type, time: normalizeChartTime(point.time) });
     }
   }
-  if (swingPoints.length < 2) issues.push(`Image ${image}: at least two clear visible swing points are required.`);
 
   const keyLevels: KeyLevelEvidence[] = [];
   if (Array.isArray(chart.key_levels)) {
@@ -141,7 +139,13 @@ function normalizeChart(value: unknown, image: 1 | 2, issues: string[]): ChartEv
       candles.push({ time: normalizeChartTime(candle.time), open, high, low, close, closed: true });
     }
   }
-  if (timeframe === '15M' && candles.length < 20) issues.push('The 15M screenshot does not provide 20 readable closed candles for range and spike checks.');
+  const averageCandleRange = normalizePrice(chart.average_candle_range);
+  const recentCandleRanges = Array.isArray(chart.recent_candle_ranges)
+    ? chart.recent_candle_ranges.slice(-3).map(normalizePrice).filter((range): range is number => range !== null)
+    : [];
+  const lastCandleDirection = ['BULLISH', 'BEARISH', 'DOJI'].includes(String(chart.last_candle_direction || '').toUpperCase())
+    ? String(chart.last_candle_direction).toUpperCase() as ChartEvidence['lastCandleDirection']
+    : null;
 
   const brokenLevels = Array.isArray(chart.broken_levels)
     ? chart.broken_levels.map(normalizePrice).filter((price): price is number => price !== null && keyLevels.some(level => level.price === price))
@@ -161,6 +165,9 @@ function normalizeChart(value: unknown, image: 1 | 2, issues: string[]): ChartEv
     candles,
     brokenLevels: [...new Set(brokenLevels)],
     extendedMove,
+    averageCandleRange,
+    recentCandleRanges,
+    lastCandleDirection,
   };
 }
 
@@ -175,9 +182,5 @@ export function validateChartEvidence(value: unknown): ScreenshotEvidence {
   if (first.instrument && second.instrument && first.instrument !== second.instrument) issues.push('The two screenshots show different instruments.');
   const timeframes = new Set([first.timeframe, second.timeframe]);
   if (!timeframes.has('1H') || !timeframes.has('15M') || first.timeframe === second.timeframe) issues.push('Screenshots must show one 1H chart and one 15M chart.');
-  if (first.chartTime && second.chartTime && Math.abs(Date.parse(first.chartTime) - Date.parse(second.chartTime)) > 60_000) {
-    issues.push('The screenshots do not show a verifiably aligned chart time.');
-  }
-
   return { charts: [first, second], validationIssues: [...new Set(issues)] };
 }

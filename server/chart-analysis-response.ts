@@ -24,6 +24,8 @@ export interface ChartAnalysisResponse {
     generated_at: string;
     management_style: 'A' | 'B' | 'C' | 'D';
     current_price: number | null;
+    support_resistance: { support: number | null; resistance: number | null };
+    what_would_make_this_a_trade: string;
     reason: string;
   };
 }
@@ -59,6 +61,8 @@ export function formatChartAnalysisResponse(result: ScreenshotAnalysis, logId: s
       generated_at: result.generatedAt,
       management_style: result.managementStyle,
       current_price: result.currentPrice,
+      support_resistance: result.supportResistance,
+      what_would_make_this_a_trade: result.whatWouldMakeThisATrade,
       reason: result.reason,
     },
   };

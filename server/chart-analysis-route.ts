@@ -25,8 +25,13 @@ export function registerChartAnalysisRoute(
     if (!userId) return res.status(401).json({ success: false, code: 'AUTH_USER_REQUIRED', error: 'Please sign in again to analyze a chart.' });
 
     try {
+      const uploadedAt = new Date();
       const evidence = await readScreenshotEvidence(ai, checked.images);
-      const decision = decideScreenshotTrade(evidence);
+      const decision = decideScreenshotTrade(evidence, undefined, {
+        now: uploadedAt,
+        uploadedAt,
+        screenshotTakenJustNow: checked.screenshotTakenJustNow,
+      });
       let logId: string | null = null;
       try {
         const logged = await logStore?.save(userId, decision);

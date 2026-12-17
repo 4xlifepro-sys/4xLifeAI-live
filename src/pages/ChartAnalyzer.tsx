@@ -38,6 +38,8 @@ interface AnalysisResult {
   generated_at: string;
   management_style: 'A' | 'B' | 'C' | 'D';
   current_price: number | null;
+  support_resistance: { support: number | null; resistance: number | null };
+  what_would_make_this_a_trade: string;
   reason: string;
 }
 
@@ -52,6 +54,7 @@ function isAnalysisResult(value: unknown): value is AnalysisResult {
   if (analysis.symbol !== null && typeof analysis.symbol !== 'string') return false;
   if (typeof analysis.reason !== 'string' || !analysis.reason.trim() || !Array.isArray(analysis.rationale) || !Array.isArray(analysis.warnings)) return false;
   if (!['bullish', 'bearish', 'range', 'unclear'].includes(analysis.bias_1h || '') || typeof analysis.structure_15m !== 'string') return false;
+  if (!analysis.support_resistance || !isNullablePrice(analysis.support_resistance.support) || !isNullablePrice(analysis.support_resistance.resistance) || typeof analysis.what_would_make_this_a_trade !== 'string') return false;
   if (!['A', 'B', 'C', 'D'].includes(analysis.management_style || '')) return false;
   if (!Number.isFinite(Date.parse(analysis.generated_at || '')) || !Array.isArray(analysis.take_profits)) return false;
   if (analysis.decision === 'NO_TRADE') return analysis.entry === null && analysis.stop_loss === null && analysis.take_profits.length === 0;
@@ -85,6 +88,7 @@ export default function ChartAnalyzer() {
   const [accountBalance, setAccountBalance] = useState('');
   const [riskPercent, setRiskPercent] = useState('1');
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [screenshotTakenJustNow, setScreenshotTakenJustNow] = useState(true);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fileInput2Ref = useRef<HTMLInputElement>(null);
   const resultRef = useRef<HTMLDivElement>(null);
@@ -193,7 +197,7 @@ export default function ChartAnalyzer() {
     }
     setIsAnalyzing(true); setAnalysisStep(0); setResult(null); setError('');
     try {
-      const requestBody = JSON.stringify({ imageBase64: selectedImage, imageBase64_2: selectedImage2 });
+      const requestBody = JSON.stringify({ imageBase64: selectedImage, imageBase64_2: selectedImage2, screenshotTakenJustNow });
       if (!supabase) {
         setError('Sign-in is not configured. Please contact support.');
         return;
@@ -226,7 +230,7 @@ export default function ChartAnalyzer() {
     }
   };
 
-  const handleReset = () => { setSelectedImage(null); setSelectedFileName(''); setSelectedImage2(null); setSelectedFileName2(''); setResult(null); setError(''); setAnalysisStep(0); setCopyStatus('idle'); if (fileInputRef.current) fileInputRef.current.value = ''; if (fileInput2Ref.current) fileInput2Ref.current.value = ''; };
+  const handleReset = () => { setSelectedImage(null); setSelectedFileName(''); setSelectedImage2(null); setSelectedFileName2(''); setResult(null); setError(''); setAnalysisStep(0); setCopyStatus('idle'); setScreenshotTakenJustNow(true); if (fileInputRef.current) fileInputRef.current.value = ''; if (fileInput2Ref.current) fileInput2Ref.current.value = ''; };
 
   const enteredRiskPercent = Number(riskPercent);
   const riskBudget = Number(accountBalance) > 0 && enteredRiskPercent > 0 && enteredRiskPercent <= 100 ? Number(accountBalance) * enteredRiskPercent / 100 : Number.NaN;
@@ -277,7 +281,7 @@ export default function ChartAnalyzer() {
               <h1 className="text-2xl sm:text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-400">
                 Screenshot Chart Analyzer
               </h1>
-              <p className="text-sm text-slate-400 mt-0.5">Screenshot-only analysis with visible evidence checks. Insufficient or stale evidence returns NO TRADE.</p>
+              <p className="text-sm text-slate-400 mt-0.5">Screenshot-only analysis with visible evidence checks. Unclear evidence returns NO TRADE.</p>
             </div>
           </div>
           <div className="flex items-center gap-4 text-xs mt-4 flex-wrap">
@@ -303,7 +307,7 @@ export default function ChartAnalyzer() {
       <div className="relative max-w-6xl mx-auto px-4 py-6 sm:py-8 space-y-6 sm:space-y-8">
         <div role="status" className="rounded-2xl border border-cyan-400/30 bg-cyan-500/10 p-5 text-cyan-100 shadow-lg">
           <p className="text-sm font-black uppercase tracking-widest">Screenshot-only trade idea</p>
-          <p className="mt-2 text-sm leading-relaxed">Screenshot-only Strategy v0.1. Upload a 1H context chart and a 15M view of the same instrument and moment. Gemini reads both together once; the server may return BUY, SELL, or NO TRADE only after all evidence and risk checks pass. No live price, volume, or news is checked.</p>
+          <p className="mt-2 text-sm leading-relaxed">Screenshot-only Strategy v0.1. Upload a 1H context chart and a 15M view of the same instrument. Screenshot time defaults to upload time; untick the box below if the screenshots are not current. Gemini estimates visible swings, price and candle ranges; the server keeps all level-order, volatility, stop and reward-to-risk checks. No live price, volume, or news is checked.</p>
         </div>
         {/* Upload Area */}
         <div 
@@ -367,6 +371,11 @@ export default function ChartAnalyzer() {
             </p>
           )}
         </div>
+
+        <label className="flex items-start gap-3 rounded-xl border border-slate-700 bg-slate-900/60 p-4 text-sm text-slate-200">
+          <input aria-label="Screenshot taken just now" type="checkbox" checked={screenshotTakenJustNow} onChange={event => setScreenshotTakenJustNow(event.target.checked)} className="mt-0.5 h-4 w-4 accent-cyan-400" />
+          <span><strong>Screenshot taken just now</strong><span className="mt-1 block text-xs text-slate-400">Checked by default. Untick to mark these charts as context only.</span></span>
+        </label>
 
         {/* Error Alert */}
         {error && (
@@ -452,7 +461,7 @@ export default function ChartAnalyzer() {
                   <p className="mt-2 text-sm text-slate-300">{`${result.bias_1h.toUpperCase()} 1H bias · ${result.structure_15m}`}</p>
                   <p className="text-xs text-slate-400">Generated: {new Date(result.generated_at).toLocaleString()}</p>
                   {result.log_id === null && <p className="mt-1 text-xs text-amber-300">This analysis was not added to history.</p>}
-                  {result.screenshot_time && <p className="mt-1 text-xs text-slate-500">Chart time: {new Date(result.screenshot_time).toLocaleString()}</p>}
+                  {result.screenshot_time && <p className="mt-1 text-xs text-slate-500">Screenshot time (upload): {new Date(result.screenshot_time).toLocaleString()}</p>}
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
                   {result.decision !== 'NO_TRADE' && <span className="rounded-full border border-cyan-300/40 bg-cyan-300/10 px-3 py-2 text-xs font-black uppercase tracking-wider text-cyan-200">Beta idea</span>}
@@ -466,12 +475,17 @@ export default function ChartAnalyzer() {
 
                   {result.decision === 'NO_TRADE' ? (
                 <div className="p-5 sm:p-7">
-                  <p className="text-base font-semibold text-amber-100">{result.reason}</p>
-                  {result.rationale.length > 0 && <ul className="mt-4 list-disc space-y-2 pl-5 text-sm text-slate-300">{result.rationale.map((item, index) => <li key={index}>{item}</li>)}</ul>}
+                  <ul className="mt-4 list-disc space-y-2 pl-5 text-sm text-slate-300">{result.rationale.slice(0, 3).map((item, index) => <li key={index}>{item}</li>)}</ul>
+                  <div className="mt-4 grid gap-3 rounded-xl border border-slate-700 bg-slate-950/50 p-4 sm:grid-cols-2">
+                    <p className="text-sm text-slate-300">1H bias: <strong className="text-white">{result.bias_1h.toUpperCase()}</strong></p>
+                    <p className="text-sm text-slate-300">15M structure: <strong className="text-white">{result.structure_15m}</strong></p>
+                    <p className="text-sm text-slate-300">Nearest support: <strong className="text-white">{result.support_resistance.support?.toLocaleString('en-US', { maximumFractionDigits: 8 }) ?? 'Unavailable'}</strong></p>
+                    <p className="text-sm text-slate-300">Nearest resistance: <strong className="text-white">{result.support_resistance.resistance?.toLocaleString('en-US', { maximumFractionDigits: 8 }) ?? 'Unavailable'}</strong></p>
+                    {result.current_price !== null && <p className="text-sm text-slate-300">Visible 15M price: <strong className="text-white">{result.current_price.toLocaleString('en-US', { maximumFractionDigits: 8 })}</strong></p>}
+                  </div>
+                  <p className="mt-4 rounded-lg border border-cyan-400/20 bg-cyan-400/5 p-3 text-sm text-cyan-100"><strong>What would make this a trade:</strong> {result.what_would_make_this_a_trade}</p>
+                  {result.rationale.length > 3 || result.warnings.length > 3 ? <details className="mt-4 rounded-lg border border-slate-700 bg-slate-950/50 p-3 text-sm text-slate-300"><summary className="cursor-pointer font-semibold">Details</summary><ul className="mt-3 list-disc space-y-2 pl-5">{[...new Set([...result.rationale.slice(3), ...result.warnings])].map((item, index) => <li key={index}>{item}</li>)}</ul></details> : null}
                   <p className="mt-4 text-xs text-slate-500">No entry, stop, or target was created. Missing or unclear screenshot evidence is not filled in.</p>
-                  {result.current_price !== null && <p className="mt-3 text-sm text-slate-300">Visible 15M price: <strong className="text-white">{result.current_price.toLocaleString('en-US', { maximumFractionDigits: 8 })}</strong></p>}
-                  <p className="mt-3 text-xs leading-relaxed text-slate-400">15M structure: {result.structure_15m}</p>
-                  {result.warnings.length > 0 && <ul className="mt-3 space-y-1 text-xs text-amber-200">{result.warnings.map((warning, index) => <li key={index}>• {warning}</li>)}</ul>}
                   <p className="mt-4 rounded-lg border border-slate-700 bg-slate-950/50 p-3 text-xs text-slate-400">Management style {result.management_style}: applies only to a validated trade. This result has no open position.</p>
                 </div>
               ) : (

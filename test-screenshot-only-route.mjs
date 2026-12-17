@@ -191,6 +191,7 @@ test('cTrader feed reports only missing credential names and validates account I
 
 test('request validation accepts exactly two valid screenshots', () => {
   assert.equal(validateChartAnalysisRequest(validRequest).ok, true);
+  assert.equal(validateChartAnalysisRequest({ ...validRequest, screenshotTakenJustNow: false }).screenshotTakenJustNow, false);
   assert.equal(validateChartAnalysisRequest({ imageBase64: png }).ok, false);
   assert.equal(validateChartAnalysisRequest({ ...validRequest, extra: png }).ok, false);
   assert.equal(validateChartAnalysisRequest({ imageBase64: 'data:image/png;base64,abcd', imageBase64_2: png }).ok, false);
@@ -240,15 +241,104 @@ test('BUY and SELL level order passes; reversed levels and TP1 below 1.5R reject
   assert.equal(validateTradeLevels('BUY', 100, 98, 103, [100, 98]).reason, 'LEVEL_NOT_VISIBLE');
 });
 
-test('stale screenshots return context-only NO TRADE and never expose levels', () => {
+test('only the user timing selection marks screenshots as context-only', () => {
   const reading = structuredClone(validReading);
-  reading.screenshots[0].chart_time = new Date(now.getTime() - 5 * 60 * 60_000).toISOString();
+  reading.screenshots[0].chart_time = new Date(now.getTime() - 25 * 60 * 60_000).toISOString();
   reading.screenshots[1].chart_time = reading.screenshots[0].chart_time;
-  const result = decideScreenshotTrade(evidenceFrom(reading), { direction: 'BUY', entry: 100 });
+  const evidence = evidenceFrom(reading);
+  const current = decideScreenshotTrade(evidence, undefined, { now, uploadedAt: now, screenshotTakenJustNow: true });
+  assert.doesNotMatch(current.reason, /context only/);
+  assert.ok(!current.warnings.some(warning => /older than|context only/i.test(warning)));
+  const markedOld = decideScreenshotTrade(evidence, undefined, { now, uploadedAt: now, screenshotTakenJustNow: false });
+  assert.equal(markedOld.decision, 'NO_TRADE');
+  assert.match(markedOld.reason, /context only/);
+  assert.equal(markedOld.entry, null);
+  assert.equal(markedOld.stopLoss, null);
+});
+
+test('screenshots with missing timezone/date and timestamp-free swings use upload time and do not trigger false evidence warnings', () => {
+  const reading = structuredClone(validReading);
+  for (const chart of reading.screenshots) {
+    chart.chart_time = new Date(now.getTime() - 2 * 60 * 60_000).toISOString().slice(0, 16);
+    chart.swing_points = chart.swing_points.map(point => ({ ...point, time: null }));
+  }
+  const evidence = evidenceFrom(reading);
+  const result = decideScreenshotTrade(evidence, undefined, { now, uploadedAt: now, screenshotTakenJustNow: true });
+  assert.equal(result.screenshotTime, now.toISOString());
   assert.equal(result.decision, 'NO_TRADE');
-  assert.match(result.reason, /context only/);
-  assert.equal(result.entry, null);
-  assert.equal(result.stopLoss, null);
+  assert.ok(!result.warnings.some(warning => /timestamp|timezone|swing points required|readable closed candles|older than three hours/i.test(warning)));
+  const fiveHoursAgo = structuredClone(reading);
+  const chartTime = new Date(now.getTime() - 5 * 24 * 60 * 60_000).toISOString();
+  fiveHoursAgo.screenshots.forEach(chart => { chart.chart_time = chartTime; });
+  const oldVisibleDate = decideScreenshotTrade(evidenceFrom(fiveHoursAgo), undefined, { now, uploadedAt: now, screenshotTakenJustNow: true });
+  assert.doesNotMatch(oldVisibleDate.reason, /context only/);
+  assert.ok(!oldVisibleDate.warnings.some(warning => /older than|context only/i.test(warning)));
+  const contextOnly = decideScreenshotTrade(evidence, undefined, { now, uploadedAt: now, screenshotTakenJustNow: false });
+  assert.match(contextOnly.reason, /context only/);
+});
+
+test('EURUSD golden screenshot evidence yields bearish 1H, recovering 15M, and no false evidence warnings', () => {
+  const reading = {
+    screenshots: [
+      {
+        symbol: 'EURUSD', timeframe: '1H', chart_time: null, current_price: 1.0714,
+        current_price_source: 'LAST_PRICE_MARKER', visible_high: 1.082, visible_low: 1.058,
+        swing_points: [
+          { price: 1.081, type: 'HIGH', time: null, source: 'PRICE_AXIS' },
+          { price: 1.075, type: 'HIGH', time: null, source: 'PRICE_AXIS' },
+          { price: 1.071, type: 'LOW', time: null, source: 'PRICE_AXIS' },
+          { price: 1.066, type: 'LOW', time: null, source: 'PRICE_AXIS' },
+        ],
+        key_levels: [{ price: 1.066, type: 'SUPPORT', source: 'PRICE_AXIS' }, { price: 1.075, type: 'RESISTANCE', source: 'PRICE_AXIS' }],
+        candles: [], broken_levels: [], extended_move: false,
+      },
+      {
+        symbol: 'EURUSD', timeframe: '15M', chart_time: null, current_price: 1.0714,
+        current_price_source: 'LAST_PRICE_MARKER', visible_high: 1.074, visible_low: 1.067,
+        swing_points: [
+          { price: 1.069, type: 'HIGH', time: null, source: 'PRICE_AXIS' },
+          { price: 1.068, type: 'LOW', time: null, source: 'PRICE_AXIS' },
+          { price: 1.0705, type: 'HIGH', time: null, source: 'PRICE_AXIS' },
+          { price: 1.0695, type: 'LOW', time: null, source: 'PRICE_AXIS' },
+        ],
+        key_levels: [{ price: 1.0695, type: 'SUPPORT', source: 'PRICE_AXIS' }, { price: 1.0705, type: 'RESISTANCE', source: 'PRICE_AXIS' }],
+        candles: [], broken_levels: [], extended_move: false, average_candle_range: 0.00045,
+        recent_candle_ranges: [0.0003, 0.0004, 0.00035], last_candle_direction: 'BULLISH',
+      },
+    ],
+  };
+  const evidence = evidenceFrom(reading);
+  const result = decideScreenshotTrade(evidence, undefined, { now, uploadedAt: now, screenshotTakenJustNow: true });
+  assert.equal(result.symbol, 'EURUSD');
+  assert.equal(result.currentPrice, 1.0714);
+  assert.equal(result.bias1h, 'bearish');
+  assert.match(result.structure15m, /recovering/i);
+  assert.equal(result.decision, 'NO_TRADE');
+  assert.ok(!result.warnings.some(warning => /timestamp|timezone|swing points required|readable closed candles|does not provide 20 readable candles|older than three hours|directional bias/i.test(warning)));
+  assert.equal(result.supportResistance.support, 1.0695);
+  assert.equal(result.supportResistance.resistance, 1.074);
+  assert.match(result.whatWouldMakeThisATrade, /readable 15M setup must confirm the 1H direction/);
+  assert.ok(result.rationale.length <= 3);
+  assert.match(result.reason, /15M structure does not confirm/);
+});
+
+test('Gold golden screenshot evidence needs no timezone, swing timestamp, or exact candle list', () => {
+  const reading = structuredClone(validReading);
+  for (const chart of reading.screenshots) {
+    chart.symbol = 'GOLD SPOT / U.S. DOLLAR PEPPERSTONE';
+    chart.chart_time = null;
+    chart.current_price = 3300;
+    chart.visible_high = 3400;
+    chart.visible_low = 3200;
+    chart.swing_points = chart.swing_points.map(point => ({ ...point, time: null }));
+  }
+  reading.screenshots[1].average_candle_range = 8;
+  reading.screenshots[1].recent_candle_ranges = [4, 5, 4];
+  const evidence = evidenceFrom(reading);
+  const result = decideScreenshotTrade(evidence, undefined, { now, uploadedAt: now, screenshotTakenJustNow: true });
+  assert.equal(result.symbol, 'XAUUSD');
+  assert.equal(result.screenshotTime, now.toISOString());
+  assert.ok(!result.warnings.some(warning => /timestamp|timezone|swing points required|readable closed candles/i.test(warning)));
 });
 
 test('spike candle rule identifies a recent range above three times baseline', () => {
@@ -298,6 +388,21 @@ test('sample evidence produces validated market and limit BUY/SELL ideas plus fa
 });
 
 
+test('Gemini retries once when JSON is incomplete and keeps original image data', async () => {
+  let calls = 0;
+  const ai = { models: { generateContent: async request => {
+    calls += 1;
+    if (calls === 1) return { text: '{"screenshots":[' };
+    assert.equal(request.contents[0].parts[2].inlineData.data, png.split(',')[1]);
+    assert.equal(request.contents[0].parts[3].inlineData.data, png.split(',')[1]);
+    return { text: JSON.stringify(validReading) };
+  } } };
+  const checked = validateChartAnalysisRequest(validRequest);
+  const evidence = await readScreenshotEvidence(ai, checked.images);
+  assert.equal(calls, 2);
+  assert.equal(evidence.charts[0].instrument, 'XAUUSD');
+});
+
 test('Gemini receives both screenshots once and is asked for evidence only', async () => {
   let calls = 0;
   let sentRequest;
@@ -310,10 +415,12 @@ test('Gemini receives both screenshots once and is asked for evidence only', asy
   assert.equal(parts.length, 3);
   assert.match(parts[0].text, /Do not decide BUY or SELL/);
   assert.match(parts[0].text, /current_price_source/);
-  assert.match(parts[0].text, /crosshair/i);
+  assert.match(parts[0].text, /timezone/);
   assert.equal(parts[1].inlineData.data, png.split(',')[1]);
   assert.equal(parts[2].inlineData.data, png.split(',')[1]);
   assert.equal(sentRequest.config.temperature, 0);
+  assert.equal(sentRequest.config.responseMimeType, 'application/json');
+  assert.ok(sentRequest.config.responseSchema);
 });
 
 test('analysis route saves every successful NO_TRADE result and exposes private stats/outcome APIs', async () => {
@@ -427,6 +534,10 @@ test('Chart Analyzer UI shows Strategy v0.1 and no WAIT/legacy result fields', (
   assert.match(source, /1H context screenshot/);
   assert.match(source, /15M entry screenshot/);
   assert.match(source, /NO_TRADE/);
+  assert.match(source, /What would make this a trade/);
+  assert.match(source, /Nearest support/);
+  assert.match(source, /<summary[^>]*>Details<\/summary>/);
+  assert.match(source, /Screenshot taken just now/);
   assert.match(source, /Strategy v0\.1 log/);
   assert.doesNotMatch(source, /\bWAIT\b|timeframe_alignment|direction: 'BUY'|result\.direction|result\.(?:news|calendar)|trend_bias/);
   const statsSource = readFileSync(new URL('./src/pages/ChartAnalysisStats.tsx', import.meta.url), 'utf8');

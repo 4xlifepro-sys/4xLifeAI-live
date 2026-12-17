@@ -43,6 +43,9 @@ export interface ChartEvidence {
   candles: CandleEvidence[];
   brokenLevels: number[];
   extendedMove: boolean | null;
+  averageCandleRange: number | null;
+  recentCandleRanges: number[];
+  lastCandleDirection: 'BULLISH' | 'BEARISH' | 'DOJI' | null;
 }
 
 export interface ScreenshotEvidence {
@@ -79,6 +82,8 @@ export interface ScreenshotAnalysis {
   generatedAt: string;
   managementStyle: ManagementStyle;
   currentPrice: number | null;
+  supportResistance: { support: number | null; resistance: number | null };
+  whatWouldMakeThisATrade: string;
   reason: string;
 }
 

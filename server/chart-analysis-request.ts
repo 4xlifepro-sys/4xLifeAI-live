@@ -6,6 +6,7 @@ export interface ChartImageInput {
 export interface ChartAnalysisRequest {
   imageBase64: string;
   imageBase64_2: string;
+  screenshotTakenJustNow?: boolean;
 }
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -26,18 +27,22 @@ function parseImage(value: unknown): ChartImageInput | null {
   return { mimeType, data };
 }
 
-export function validateChartAnalysisRequest(value: unknown): { ok: true; images: [ChartImageInput, ChartImageInput] } | { ok: false; error: string } {
+export function validateChartAnalysisRequest(value: unknown): { ok: true; images: [ChartImageInput, ChartImageInput]; screenshotTakenJustNow: boolean } | { ok: false; error: string } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return { ok: false, error: 'Provide exactly two chart screenshots.' };
   }
   const body = value as Partial<ChartAnalysisRequest>;
-  if (Object.keys(body).length !== 2 || !Object.prototype.hasOwnProperty.call(body, 'imageBase64') || !Object.prototype.hasOwnProperty.call(body, 'imageBase64_2')) {
+  const allowedKeys = new Set(['imageBase64', 'imageBase64_2', 'screenshotTakenJustNow']);
+  if (Object.keys(body).some(key => !allowedKeys.has(key)) || !Object.prototype.hasOwnProperty.call(body, 'imageBase64') || !Object.prototype.hasOwnProperty.call(body, 'imageBase64_2')) {
     return { ok: false, error: 'Provide exactly two chart screenshots and no extra image inputs.' };
+  }
+  if (body.screenshotTakenJustNow !== undefined && typeof body.screenshotTakenJustNow !== 'boolean') {
+    return { ok: false, error: 'Screenshot timing confirmation must be checked or unchecked.' };
   }
   const first = parseImage(body.imageBase64);
   const second = parseImage(body.imageBase64_2);
   if (!first || !second) {
     return { ok: false, error: 'Upload exactly two valid PNG, JPEG, or WebP screenshots, each no larger than 10 MB.' };
   }
-  return { ok: true, images: [first, second] };
+  return { ok: true, images: [first, second], screenshotTakenJustNow: body.screenshotTakenJustNow !== false };
 }
