@@ -3,6 +3,7 @@ import type { ScreenshotAnalysis } from './chart-evidence-schema.js';
 export interface ChartAnalysisResponse {
   success: true;
   log_id: string | null;
+  raw_gemini_json: unknown | null;
   analysis: {
     strategy_version: string;
     symbol: string | null;
@@ -24,16 +25,17 @@ export interface ChartAnalysisResponse {
     generated_at: string;
     management_style: 'A' | 'B' | 'C' | 'D';
     current_price: number | null;
-    support_resistance: { support: number | null; resistance: number | null };
+    support_resistance: { support: number | null; resistance: number | null; support_source: string | null; resistance_source: string | null };
     what_would_make_this_a_trade: string;
     reason: string;
   };
 }
 
-export function formatChartAnalysisResponse(result: ScreenshotAnalysis, logId: string | null): ChartAnalysisResponse {
+export function formatChartAnalysisResponse(result: ScreenshotAnalysis, logId: string | null, rawGeminiJson: unknown | null = null): ChartAnalysisResponse {
   return {
     success: true,
     log_id: logId,
+    raw_gemini_json: rawGeminiJson,
     analysis: {
       strategy_version: result.strategyVersion,
       symbol: result.symbol,
@@ -61,7 +63,12 @@ export function formatChartAnalysisResponse(result: ScreenshotAnalysis, logId: s
       generated_at: result.generatedAt,
       management_style: result.managementStyle,
       current_price: result.currentPrice,
-      support_resistance: result.supportResistance,
+      support_resistance: {
+        support: result.supportResistance.support,
+        resistance: result.supportResistance.resistance,
+        support_source: result.supportResistance.supportSource,
+        resistance_source: result.supportResistance.resistanceSource,
+      },
       what_would_make_this_a_trade: result.whatWouldMakeThisATrade,
       reason: result.reason,
     },

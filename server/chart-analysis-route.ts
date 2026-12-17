@@ -73,7 +73,7 @@ export function registerChartAnalysisRoute(
         const errorName = logError instanceof Error ? logError.name : 'UnknownError';
         console.error('[chart-analysis] log insert threw; returning analysis without history.', { errorName });
       }
-      return res.json(formatChartAnalysisResponse(decision, logId));
+      return res.json(formatChartAnalysisResponse(decision, logId, evidence.rawGeminiJson));
     } catch (error) {
       const failure = classifyGeminiFailure(error);
       const errorName = error && typeof error === 'object' && typeof (error as { name?: unknown }).name === 'string'

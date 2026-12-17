@@ -38,7 +38,7 @@ interface AnalysisResult {
   generated_at: string;
   management_style: 'A' | 'B' | 'C' | 'D';
   current_price: number | null;
-  support_resistance: { support: number | null; resistance: number | null };
+  support_resistance: { support: number | null; resistance: number | null; support_source: string | null; resistance_source: string | null };
   what_would_make_this_a_trade: string;
   reason: string;
 }
@@ -479,8 +479,8 @@ export default function ChartAnalyzer() {
                   <div className="mt-4 grid gap-3 rounded-xl border border-slate-700 bg-slate-950/50 p-4 sm:grid-cols-2">
                     <p className="text-sm text-slate-300">1H bias: <strong className="text-white">{result.bias_1h.toUpperCase()}</strong></p>
                     <p className="text-sm text-slate-300">15M structure: <strong className="text-white">{result.structure_15m}</strong></p>
-                    <p className="text-sm text-slate-300">Nearest support: <strong className="text-white">{result.support_resistance.support?.toLocaleString('en-US', { maximumFractionDigits: 8 }) ?? 'Unavailable'}</strong></p>
-                    <p className="text-sm text-slate-300">Nearest resistance: <strong className="text-white">{result.support_resistance.resistance?.toLocaleString('en-US', { maximumFractionDigits: 8 }) ?? 'Unavailable'}</strong></p>
+                    <p className="text-sm text-slate-300">Nearest support: <strong className="text-white">{result.support_resistance.support?.toLocaleString('en-US', { maximumFractionDigits: 8 }) ?? 'Unavailable'}{result.support_resistance.support_source && <span className="ml-2 text-xs text-slate-500">({result.support_resistance.support_source})</span>}</strong></p>
+                    <p className="text-sm text-slate-300">Nearest resistance: <strong className="text-white">{result.support_resistance.resistance?.toLocaleString('en-US', { maximumFractionDigits: 8 }) ?? 'Unavailable'}{result.support_resistance.resistance_source && <span className="ml-2 text-xs text-slate-500">({result.support_resistance.resistance_source})</span>}</strong></p>
                     {result.current_price !== null && <p className="text-sm text-slate-300">Visible 15M price: <strong className="text-white">{result.current_price.toLocaleString('en-US', { maximumFractionDigits: 8 })}</strong></p>}
                   </div>
                   <p className="mt-4 rounded-lg border border-cyan-400/20 bg-cyan-400/5 p-3 text-sm text-cyan-100"><strong>What would make this a trade:</strong> {result.what_would_make_this_a_trade}</p>

@@ -35,10 +35,25 @@ function deriveOneHourBias(chart: ChartEvidence | null): TrendBias {
   const currentHigh = highs[highs.length - 1].price;
   const previousLow = lows[lows.length - 2].price;
   const currentLow = lows[lows.length - 1].price;
-  if (currentHigh > previousHigh && currentLow > previousLow) return 'bullish';
-  if (currentHigh < previousHigh && currentLow < previousLow) return 'bearish';
-  if (Math.max(previousLow, currentLow) <= Math.min(previousHigh, currentHigh)) return 'range';
-  return 'unclear';
+  const lowerHighs = currentHigh < previousHigh;
+  const lowerLows = currentLow < previousLow;
+  const higherHighs = currentHigh > previousHigh;
+  const higherLows = currentLow > previousLow;
+  const midpoint = chart.visibleHigh !== null && chart.visibleLow !== null
+    ? (chart.visibleHigh + chart.visibleLow) / 2
+    : null;
+  const price = chart.currentPrice;
+  const lowerHalf = price !== null && midpoint !== null && price <= midpoint;
+  const upperHalf = price !== null && midpoint !== null && price >= midpoint;
+  const lastDrop = previousHigh - currentLow;
+  const bounceFromLow = price !== null ? price - currentLow : Number.POSITIVE_INFINITY;
+  const lastRise = currentHigh - previousLow;
+  const retracementFromHigh = price !== null ? currentHigh - price : Number.POSITIVE_INFINITY;
+  const bearishBounceRemainsSmall = lastDrop > 0 && bounceFromLow >= 0 && bounceFromLow < lastDrop / 2;
+  const bullishRetracementRemainsSmall = lastRise > 0 && retracementFromHigh >= 0 && retracementFromHigh < lastRise / 2;
+  if ((lowerHighs && lowerLows) || (lowerHighs && (lowerHalf || bearishBounceRemainsSmall))) return 'bearish';
+  if ((higherHighs && higherLows) || (higherLows && (upperHalf || bullishRetracementRemainsSmall))) return 'bullish';
+  return 'range';
 }
 
 function derive15mStructure(chart: ChartEvidence | null): TrendBias {
@@ -88,15 +103,26 @@ function describe15m(chart: ChartEvidence | null, structure: TrendBias, spike: b
   return chart.swingPoints.length >= 2 ? 'Visible 15M swings are mixed or ranging.' : '15M swings are approximate or incomplete.';
 }
 
-function nearestSupportResistance(chart: ChartEvidence | null, price: number | null): { support: number | null; resistance: number | null } {
-  if (!chart) return { support: null, resistance: null };
-  const levels = levelsFrom(chart);
-  const supports = levels.filter(level => (level.type === 'SUPPORT' || level.type === 'SWING_LOW') && (price === null || level.price <= price)).map(level => level.price);
-  const resistances = levels.filter(level => (level.type === 'RESISTANCE' || level.type === 'SWING_HIGH') && (price === null || level.price >= price)).map(level => level.price);
-  return {
-    support: supports.length ? Math.max(...supports) : chart.visibleLow,
-    resistance: resistances.length ? Math.min(...resistances) : chart.visibleHigh,
-  };
+function nearestSupportResistance(chart: ChartEvidence | null, price: number | null): { support: number | null; resistance: number | null; supportSource: string | null; resistanceSource: string | null } {
+  if (!chart) return { support: null, resistance: null, supportSource: null, resistanceSource: null };
+  const levels = [
+    ...chart.keyLevels.map(level => ({
+      price: level.price,
+      type: level.type,
+      source: `${level.type === 'SUPPORT' ? 'visible support' : level.type === 'RESISTANCE' ? 'visible resistance' : 'visible level'} (${level.source})`,
+    })),
+    ...chart.swingPoints.map(point => ({
+      price: point.price,
+      type: point.type === 'HIGH' ? 'RESISTANCE' : 'SUPPORT',
+      source: `15M swing ${point.type.toLowerCase()}`,
+    })),
+    ...chart.brokenLevels.map(level => ({ price: level, type: 'RESISTANCE', source: 'visible broken level' })),
+  ];
+  const supports = levels.filter(level => level.type === 'SUPPORT' && (price === null || level.price < price)).sort((first, second) => second.price - first.price);
+  const resistances = levels.filter(level => level.type === 'RESISTANCE' && (price === null || level.price > price)).sort((first, second) => first.price - second.price);
+  const support = supports[0] ?? (chart.visibleLow !== null && (price === null || chart.visibleLow < price) ? { price: chart.visibleLow, source: 'visible chart low' } : null);
+  const resistance = resistances[0] ?? (chart.visibleHigh !== null && (price === null || chart.visibleHigh > price) ? { price: chart.visibleHigh, source: 'visible chart high' } : null);
+  return { support: support?.price ?? null, resistance: resistance?.price ?? null, supportSource: support?.source ?? null, resistanceSource: resistance?.source ?? null };
 }
 
 function commonResult(
@@ -226,7 +252,10 @@ function makeTradeResult(
   }
 
   const stopDistance = Math.abs(entry - stop);
-  const warnings = [`Beta idea only. Direction is derived from validated screenshot evidence under Strategy ${STRATEGY_VERSION}.`];
+  const warnings = [
+    'Beta idea only. Direction is derived from validated screenshot evidence under Strategy ' + STRATEGY_VERSION + '.',
+    ...evidence.evidenceWarnings,
+  ];
   const extended = chart1h.extendedMove === true;
   if (extended) warnings.push('The 1H move is marked extended; this idea is limited to a retest order with low confidence.');
   const confidence: Confidence = orderType !== 'market' || extended || stopDistance < averageRange || targets[0].riskReward < 2
@@ -288,14 +317,14 @@ export function decideScreenshotTrade(
   const structure = derive15mStructure(chart15m);
   const spike = hasRecentSpike(chart15m);
   const averageRange = averageClosedCandleRange(chart15m);
-  const warnings: string[] = [];
+  const warnings: string[] = [...evidence.evidenceWarnings];
   const invalidEvidence = evidence.validationIssues.length > 0 || !chart1h || !chart15m || !symbol;
   const staleEvidence = isStale(screenshotTakenJustNow);
 
   if (evidence.validationIssues.length) warnings.push(...evidence.validationIssues);
   if (!chart1h || !chart15m || !symbol) warnings.push('A matching 1H and 15M pair could not be verified.');
   if (staleEvidence) warnings.push('Screenshot was marked as not taken just now; context only.');
-  if (bias === 'range' || bias === 'unclear') warnings.push('The 1H swing sequence does not establish a clear directional bias.');
+
   if (structure !== 'bullish' && structure !== 'bearish') warnings.push('The 15M swing sequence is mixed or ranging.');
   if (chart1h?.extendedMove === true) warnings.push('The visible 1H move is extended; only a low-confidence retest may qualify.');
   if (spike) warnings.push('One of the last three closed 15M candles is larger than three times the preceding average range.');

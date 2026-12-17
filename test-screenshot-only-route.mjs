@@ -59,8 +59,9 @@ const compactReading = {
     symbol: chart.symbol,
     tf: chart.timeframe,
     time: chart.chart_time,
-    price: chart.current_price,
+    last_price: chart.current_price,
     price_source: chart.current_price_source,
+    ohlc_header_price: chart.current_price + 0.003,
     high: chart.visible_high,
     low: chart.visible_low,
     swing_highs: chart.swing_points.filter(point => point.type === 'HIGH').map(point => point.price),
@@ -240,15 +241,33 @@ test('instrument mismatch and 1H/15M ordering are validated', () => {
   assert.ok(evidenceFrom(sameTf).validationIssues.some(issue => issue.includes('one 1H chart and one 15M chart')));
 });
 
-test('crosshair and spread-box prices are rejected as evidence sources', () => {
+test('crosshair, OHLC-header, and spread-box prices are rejected as current-price evidence', () => {
   const reading = structuredClone(validReading);
   reading.screenshots[1].current_price_source = 'CROSSHAIR';
   reading.screenshots[1].current_price = 102;
   reading.screenshots[1].key_levels.push({ price: 101.9, type: 'RESISTANCE', source: 'SPREAD_BOX' });
   const evidence = evidenceFrom(reading);
   assert.equal(evidence.charts[1].currentPrice, null);
+  assert.equal(evidence.charts[1].currentPriceSource, null);
   assert.equal(evidence.charts[1].keyLevels.some(level => level.price === 101.9), false);
-  assert.ok(evidence.validationIssues.some(issue => issue.includes('source is not allowed')));
+  const headerReading = structuredClone(validReading);
+  headerReading.screenshots[1].current_price_source = 'OHLC_HEADER';
+  headerReading.screenshots[1].current_price = 102;
+  const headerEvidence = evidenceFrom(headerReading);
+  assert.equal(headerEvidence.charts[1].currentPrice, null);
+  assert.ok(headerEvidence.validationIssues.some(issue => issue.includes('source is not allowed')));
+});
+
+test('right-axis last price wins over a crosshair OHLC header and warns on a >0.1% mismatch', () => {
+  const reading = structuredClone(validReading);
+  const entryChart = reading.screenshots[1];
+  entryChart.current_price = 1.07137;
+  entryChart.current_price_source = 'PRICE_AXIS';
+  entryChart.ohlc_header_price = 1.07407;
+  const evidence = evidenceFrom(reading);
+  assert.equal(evidence.charts[1].currentPrice, 1.07137);
+  assert.match(evidence.evidenceWarnings.join(' '), /differs from the OHLC header by more than 0.1%/);
+  assert.doesNotMatch(evidence.validationIssues.join(' '), /price is unreadable/);
 });
 
 test('BUY and SELL level order passes; reversed levels and TP1 below 1.5R reject', () => {
@@ -302,24 +321,25 @@ test('EURUSD golden screenshot evidence yields bearish 1H, recovering 15M, and n
   const reading = {
     screenshots: [
       {
-        symbol: 'EURUSD', timeframe: '1H', chart_time: null, current_price: 1.0714,
-        current_price_source: 'LAST_PRICE_MARKER', visible_high: 1.082, visible_low: 1.058,
+        symbol: 'EURUSD', timeframe: '1H', chart_time: null, current_price: 1.07137,
+        current_price_source: 'PRICE_AXIS', visible_high: 1.0900, visible_low: 1.0663,
         swing_points: [
           { price: 1.081, type: 'HIGH', time: null, source: 'PRICE_AXIS' },
           { price: 1.075, type: 'HIGH', time: null, source: 'PRICE_AXIS' },
           { price: 1.071, type: 'LOW', time: null, source: 'PRICE_AXIS' },
-          { price: 1.066, type: 'LOW', time: null, source: 'PRICE_AXIS' },
+          { price: 1.0665, type: 'LOW', time: null, source: 'PRICE_AXIS' },
         ],
         key_levels: [{ price: 1.066, type: 'SUPPORT', source: 'PRICE_AXIS' }, { price: 1.075, type: 'RESISTANCE', source: 'PRICE_AXIS' }],
         candles: [], broken_levels: [], extended_move: false,
       },
       {
-        symbol: 'EURUSD', timeframe: '15M', chart_time: null, current_price: 1.0714,
-        current_price_source: 'LAST_PRICE_MARKER', visible_high: 1.074, visible_low: 1.067,
+        symbol: 'EURUSD', timeframe: '15M', chart_time: null, current_price: 1.07137,
+        current_price_source: 'PRICE_AXIS', visible_high: 1.0762, visible_low: 1.067,
         swing_points: [
           { price: 1.069, type: 'HIGH', time: null, source: 'PRICE_AXIS' },
           { price: 1.068, type: 'LOW', time: null, source: 'PRICE_AXIS' },
           { price: 1.0705, type: 'HIGH', time: null, source: 'PRICE_AXIS' },
+          { price: 1.0762, type: 'HIGH', time: null, source: 'CANDLE' },
           { price: 1.0695, type: 'LOW', time: null, source: 'PRICE_AXIS' },
         ],
         key_levels: [{ price: 1.0695, type: 'SUPPORT', source: 'PRICE_AXIS' }, { price: 1.0705, type: 'RESISTANCE', source: 'PRICE_AXIS' }],
@@ -331,13 +351,15 @@ test('EURUSD golden screenshot evidence yields bearish 1H, recovering 15M, and n
   const evidence = evidenceFrom(reading);
   const result = decideScreenshotTrade(evidence, undefined, { now, uploadedAt: now, screenshotTakenJustNow: true });
   assert.equal(result.symbol, 'EURUSD');
-  assert.equal(result.currentPrice, 1.0714);
+  assert.equal(result.currentPrice, 1.07137);
   assert.equal(result.bias1h, 'bearish');
   assert.match(result.structure15m, /recovering/i);
   assert.equal(result.decision, 'NO_TRADE');
   assert.ok(!result.warnings.some(warning => /timestamp|timezone|swing points required|readable closed candles|does not provide 20 readable candles|older than three hours|directional bias/i.test(warning)));
   assert.equal(result.supportResistance.support, 1.0695);
-  assert.equal(result.supportResistance.resistance, 1.074);
+  assert.equal(result.supportResistance.resistance, 1.0762);
+  assert.equal(result.supportResistance.resistanceSource, '15M swing high');
+  assert.ok(result.supportResistance.resistance > result.currentPrice);
   assert.match(result.whatWouldMakeThisATrade, /readable 15M setup must confirm the 1H direction/);
   assert.ok(result.rationale.length <= 3);
   assert.match(result.reason, /15M structure does not confirm/);
@@ -433,10 +455,12 @@ test('Gemini receives both screenshots once and is asked for evidence only', asy
   assert.equal(calls, 1);
   assert.equal(evidence.charts[0].instrument, 'XAUUSD');
   assert.equal(evidence.charts[0].swingPoints.length, 4);
+  assert.deepEqual(evidence.rawGeminiJson, compactReading);
   assert.equal(evidence.charts[0].swingPoints[0].time, null);
   const parts = sentRequest.contents[0].parts;
   assert.equal(parts.length, 3);
   assert.match(parts[0].text, /Do not decide BUY or SELL/);
+  assert.match(parts[0].text, /NEVER use the OHLC header as last_price/);
   assert.match(parts[0].text, /price_source/);
   assert.match(parts[0].text, /exactly two chart objects/);
   assert.match(parts[0].text, /timezone/);
@@ -448,6 +472,8 @@ test('Gemini receives both screenshots once and is asked for evidence only', asy
   assert.equal(compactSchema.candles, undefined);
   assert.equal(compactSchema.swing_points, undefined);
   assert.equal(compactSchema.swing_highs.maxItems, '6');
+  assert.equal(compactSchema.last_price.type, 'NUMBER');
+  assert.equal(compactSchema.price_source.enum.includes('OHLC_HEADER'), false);
 });
 
 test('analysis route saves every successful NO_TRADE result and exposes private stats/outcome APIs', async () => {
@@ -462,6 +488,7 @@ test('analysis route saves every successful NO_TRADE result and exposes private 
     const payload = await response.json();
     assert.equal(payload.analysis.decision, 'NO_TRADE');
     assert.equal(payload.analysis.strategy_version, 'v0.1');
+    assert.deepEqual(payload.raw_gemini_json, validReading);
     assert.equal(payload.analysis.entry, null);
     assert.equal(typeof payload.log_id, 'string');
     assert.equal(store.records.length, 1);

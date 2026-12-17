@@ -3,17 +3,18 @@ import type { ChartImageInput } from './chart-analysis-request.js';
 import { validateChartEvidence } from './chart-evidence-validator.js';
 import type { ScreenshotEvidence } from './chart-evidence-schema.js';
 
-const EVIDENCE_PROMPT = `Inspect the two attached screenshots together. Return strict JSON matching the schema. Do not decide BUY or SELL or give a recommendation. Use only visible chart evidence. Ignore crosshairs, floating labels, broker spread boxes, broker names, and toolbars. Normalize symbols (Gold Spot / U.S. Dollar -> XAUUSD, Bitcoin / U.S. Dollar -> BTCUSD, Nasdaq 100 -> NAS100, GBP/JPY -> GBPJPY). The pair must contain one 1H and one 15M chart of the same instrument. Do not require matching timestamps or a timezone; if chart date/time is unreadable, use null. Read approximate swing highs/lows chronologically and visible support/resistance/broken levels. Never invent prices. Read the last price only from its actual marker, OHLC header, candle, or price axis and identify its price_source. Estimate average and up to three latest 15M candle ranges from visible candles; do not invent OHLC candles. Set extended only when visible evidence supports it. Use null or empty arrays when unreadable. Return exactly two chart objects, one for each screenshot, with no extra keys.`;
+const EVIDENCE_PROMPT = `Inspect the two attached screenshots together. Return strict JSON matching the schema. Do not decide BUY or SELL or give a recommendation. Use only visible chart evidence. Ignore crosshairs, any price tag with a plus/crosshair icon, floating labels, broker spread boxes, broker names, and toolbars. Normalize symbols (Gold Spot / U.S. Dollar -> XAUUSD, Bitcoin / U.S. Dollar -> BTCUSD, Nasdaq 100 -> NAS100, GBP/JPY -> GBPJPY). The pair must contain one 1H and one 15M chart of the same instrument. Do not require matching timestamps or a timezone; if chart date/time is unreadable, use null. Read approximate swing highs/lows chronologically and visible support/resistance/broken levels. Never invent prices. Set last_price from the colored right-axis last-price marker without a plus/crosshair icon; if unreadable, use the latest visible candle close. NEVER use the OHLC header as last_price because a crosshair can make it show a historical candle. You may separately record the OHLC header close as ohlc_header_price only to compare; it must never replace last_price. Identify last_price_source as PRICE_AXIS, LAST_PRICE_MARKER, or CANDLE. Estimate average and up to three latest 15M candle ranges from visible candles; do not invent OHLC candles. Set extended only when visible evidence supports it. Use null or empty arrays when unreadable. Return exactly two chart objects, one for each screenshot, with no extra keys.`;
 
 const chartSchema = {
   type: Type.OBJECT,
-  required: ['symbol', 'tf', 'time', 'price', 'price_source', 'high', 'low', 'swing_highs', 'swing_lows', 'supports', 'resistances', 'broken', 'extended', 'avg_range', 'recent_ranges', 'last_dir'],
+  required: ['symbol', 'tf', 'time', 'last_price', 'price_source', 'ohlc_header_price', 'high', 'low', 'swing_highs', 'swing_lows', 'supports', 'resistances', 'broken', 'extended', 'avg_range', 'recent_ranges', 'last_dir'],
   properties: {
     symbol: { type: Type.STRING, nullable: true },
     tf: { type: Type.STRING, format: 'enum', enum: ['1H', '15M'], nullable: true },
     time: { type: Type.STRING, nullable: true },
-    price: { type: Type.NUMBER, nullable: true },
-    price_source: { type: Type.STRING, format: 'enum', enum: ['PRICE_AXIS', 'OHLC_HEADER', 'LAST_PRICE_MARKER', 'CANDLE'], nullable: true },
+    last_price: { type: Type.NUMBER, nullable: true },
+    price_source: { type: Type.STRING, format: 'enum', enum: ['PRICE_AXIS', 'LAST_PRICE_MARKER', 'CANDLE'], nullable: true },
+    ohlc_header_price: { type: Type.NUMBER, nullable: true },
     high: { type: Type.NUMBER, nullable: true },
     low: { type: Type.NUMBER, nullable: true },
     swing_highs: { type: Type.ARRAY, maxItems: '6', items: { type: Type.NUMBER } },
@@ -79,8 +80,9 @@ function expandCompactEvidence(value: unknown): unknown {
         symbol: chart.symbol,
         timeframe: chart.tf,
         chart_time: chart.time,
-        current_price: chart.price,
+        current_price: chart.last_price,
         current_price_source: chart.price_source,
+        ohlc_header_price: chart.ohlc_header_price,
         visible_high: chart.high,
         visible_low: chart.low,
         swing_points: [
@@ -102,10 +104,13 @@ function expandCompactEvidence(value: unknown): unknown {
   };
 }
 
-function parseEvidence(text: string | null | undefined): ScreenshotEvidence | null {
+function parseEvidence(text: string | null | undefined): { evidence: ScreenshotEvidence; rawJson: unknown } | null {
   if (typeof text !== 'string' || !text.trim()) return null;
   try {
-    return validateChartEvidence(expandCompactEvidence(JSON.parse(text)));
+    const rawJson = JSON.parse(text);
+    const evidence = validateChartEvidence(expandCompactEvidence(rawJson));
+    evidence.rawGeminiJson = rawJson;
+    return { evidence, rawJson };
   } catch {
     return null;
   }
@@ -145,11 +150,12 @@ export async function readScreenshotEvidence(
         }],
       };
       const response = await ai.models.generateContent(request);
-      const evidence = parseEvidence(response.text);
-      if (!evidence) {
+      const parsed = parseEvidence(response.text);
+      if (!parsed) {
         if (attempt === 1) throw new GeminiInvalidJsonError();
         continue;
       }
+      const evidence = parsed.evidence;
       if (!isIncompleteEvidence(evidence)) return evidence;
       if (attempt === 1) return evidence;
     }

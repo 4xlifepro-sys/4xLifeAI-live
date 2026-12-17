@@ -3,7 +3,7 @@ import type { CandleEvidence, ChartEvidence, KeyLevelEvidence, KeyLevelType, Scr
 const TIMEFRAME_PATTERN = /^(?:1|2|3|4|5|6|8|10|12|15|20|30|45|60)M$|^(?:1|2|3|4|6|8|12)H$|^(?:1|2|3)D$|^1W$|^1MO$/;
 const KEY_LEVEL_TYPES = new Set<KeyLevelType>(['SUPPORT', 'RESISTANCE', 'OTHER']);
 const SWING_TYPES = new Set<SwingType>(['HIGH', 'LOW']);
-const SAFE_SOURCES = new Set(['PRICE_AXIS', 'OHLC_HEADER', 'LAST_PRICE_MARKER', 'CANDLE']);
+const SAFE_SOURCES = new Set(['PRICE_AXIS', 'LAST_PRICE_MARKER', 'CANDLE']);
 const BROKER_NAMES = [
   'PEPPERSTONE', 'PEPPER', 'ICMARKETS', 'ICMARKET', 'FOREXCOM', 'THINKMARKETS', 'EIGHTCAP',
   'FPMARKETS', 'CAPITALCOM', 'TRADINGVIEW', 'OANDA', 'FXCM', 'EXNESS', 'XM', 'CMC', 'IG',
@@ -95,7 +95,7 @@ function normalizeChart(value: unknown, image: 1 | 2, issues: string[]): ChartEv
   if (!timeframe) issues.push(`Image ${image}: timeframe is missing, unreadable, or invalid.`);
 
   const priceSource = String(chart.current_price_source || '').toUpperCase();
-  const currentPrice = SAFE_SOURCES.has(priceSource) ? normalizePrice(chart.current_price) : null;
+  const currentPrice = SAFE_SOURCES.has(priceSource) ? normalizePrice(chart.current_price ?? chart.last_price) : null;
   if (currentPrice === null) issues.push(`Image ${image}: last price is unreadable or its source is not allowed.`);
 
   const visibleHigh = normalizePrice(chart.visible_high);
@@ -158,6 +158,7 @@ function normalizeChart(value: unknown, image: 1 | 2, issues: string[]): ChartEv
     timeframe,
     chartTime,
     currentPrice,
+    currentPriceSource: currentPrice === null ? null : priceSource as ChartEvidence['currentPriceSource'],
     visibleHigh,
     visibleLow,
     swingPoints,
@@ -182,5 +183,14 @@ export function validateChartEvidence(value: unknown): ScreenshotEvidence {
   if (first.instrument && second.instrument && first.instrument !== second.instrument) issues.push('The two screenshots show different instruments.');
   const timeframes = new Set([first.timeframe, second.timeframe]);
   if (!timeframes.has('1H') || !timeframes.has('15M') || first.timeframe === second.timeframe) issues.push('Screenshots must show one 1H chart and one 15M chart.');
-  return { charts: [first, second], validationIssues: [...new Set(issues)] };
+  const evidenceWarnings = [first, second].flatMap((chart, index) => {
+    const rawChart = asRecord(rawCharts[index]);
+    const headerPrice = normalizePrice(rawChart.ohlc_header_price ?? rawChart.header_price);
+    if (chart.currentPrice === null || headerPrice === null) return [];
+    const discrepancy = Math.abs(headerPrice - chart.currentPrice) / chart.currentPrice;
+    return discrepancy > 0.001
+      ? [`Image ${index + 1}: right-axis last price differs from the OHLC header by more than 0.1%; the right-axis or last-candle price was used.`]
+      : [];
+  });
+  return { charts: [first, second], validationIssues: [...new Set(issues)], evidenceWarnings, rawGeminiJson: null };
 }

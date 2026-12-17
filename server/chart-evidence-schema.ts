@@ -36,6 +36,7 @@ export interface ChartEvidence {
   timeframe: string | null;
   chartTime: string | null;
   currentPrice: number | null;
+  currentPriceSource: 'PRICE_AXIS' | 'LAST_PRICE_MARKER' | 'CANDLE' | null;
   visibleHigh: number | null;
   visibleLow: number | null;
   swingPoints: SwingPointEvidence[];
@@ -51,6 +52,8 @@ export interface ChartEvidence {
 export interface ScreenshotEvidence {
   charts: [ChartEvidence, ChartEvidence];
   validationIssues: string[];
+  evidenceWarnings: string[];
+  rawGeminiJson: unknown | null;
 }
 
 export interface TradeTarget {
@@ -82,7 +85,7 @@ export interface ScreenshotAnalysis {
   generatedAt: string;
   managementStyle: ManagementStyle;
   currentPrice: number | null;
-  supportResistance: { support: number | null; resistance: number | null };
+  supportResistance: { support: number | null; resistance: number | null; supportSource: string | null; resistanceSource: string | null };
   whatWouldMakeThisATrade: string;
   reason: string;
 }
