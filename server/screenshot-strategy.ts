@@ -65,9 +65,11 @@ function derive15mStructure(chart: ChartEvidence | null): TrendBias | 'recoverin
   const risingLows = lows.at(-1)!.price > lows.at(-2)!.price;
   const fallingHighs = highs.at(-1)!.price < highs.at(-2)!.price;
   const fallingLows = lows.at(-1)!.price < lows.at(-2)!.price;
+  const broaderLowerHighs = highs.length >= 3 && highs.at(-1)!.price < highs.at(-3)!.price;
+  const broaderHigherLows = lows.length >= 3 && lows.at(-1)!.price > lows.at(-3)!.price;
   if (risingHighs && risingLows) return 'bullish';
   if (fallingHighs && fallingLows) return 'bearish';
-  if (fallingHighs && risingLows) return 'recovering';
+  if ((fallingHighs && risingLows) || (broaderLowerHighs && broaderHigherLows)) return 'recovering';
   return 'range';
 }
 
