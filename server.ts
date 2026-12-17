@@ -545,38 +545,80 @@ async function startServer() {
     });
   });
 
-  const priceCache: { timestamp: number; data: any } = { timestamp: 0, data: [] };
+  const priceCache: { timestamp: number; data: any[] } = { timestamp: 0, data: [] };
   const PRICE_CACHE_TTL = 5000;
+  const approved = [
+    'XAUUSD',
+    'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD',
+    'BTCUSD', 'ETHUSD', 'SOLUSD',
+  ];
+  const safePriceErrors = new Set(['symbol_not_found', 'no_trendbars', 'quote_timestamp_unavailable', 'invalid_close']);
 
-  app.get("/api/prices", async (req, res) => {
-    if (priceCache.data.length > 0 && Date.now() - priceCache.timestamp < PRICE_CACHE_TTL) {
-      return res.json({ prices: priceCache.data, cached: true });
+  app.get("/api/prices", async (_req, res) => {
+    const cachedQuoteCount = priceCache.data.filter((item: any) => typeof item.price === 'number' && Number.isFinite(item.price) && item.price > 0).length;
+    if (cachedQuoteCount > 0 && Date.now() - priceCache.timestamp < PRICE_CACHE_TTL) {
+      return res.json({ status: cachedQuoteCount === approved.length ? 'ok' : 'partial', prices: priceCache.data, cached: true });
     }
 
     try {
       const liveModule: any = await import('./server/live-market-feed.js');
-      // Kept in sync with server/scanner.ts APPROVED_PAIRS (9-pair roster:
-      // XAUUSD + 5 forex majors + 3 crypto; Oil excluded, Silver/BNB dropped).
-      const approved = [
-        'XAUUSD',
-        'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD',
-        'BTCUSD', 'ETHUSD', 'SOLUSD',
-      ];
+      const missingCredentials = liveModule.getMissingCTraderCredentialNames();
+      if (missingCredentials.length > 0) {
+        console.error('[API /api/prices] cTrader feed is not configured.', { missingCredentials });
+        return res.status(503).json({
+          status: 'unavailable',
+          code: 'CTRADER_CREDENTIALS_MISSING',
+          message: 'Live prices are unavailable because the cTrader connection is not fully configured.',
+          missing_env: missingCredentials,
+          prices: [],
+        });
+      }
+
       const results: any[] = [];
       for (const [index, pair] of approved.entries()) {
         const item = await liveModule.getLatestPrice(pair);
-        results.push(item);
+        const { raw, error, ...price } = item;
+        results.push({
+          ...price,
+          ...(error ? { error: safePriceErrors.has(error) ? error : 'quote_unavailable' } : {}),
+        });
         if (index !== approved.length - 1) {
           await new Promise(r => setTimeout(r, 35));
         }
       }
 
-      priceCache.timestamp = Date.now();
-      priceCache.data = results;
-      res.json({ prices: results, cached: false });
-    } catch (error: any) {
-      console.error('[API /api/prices] error:', error?.message || error);
-      res.status(500).json({ error: 'Failed to fetch prices', message: error?.message || String(error) });
+      const successfulCount = results.filter(item => typeof item.price === 'number' && Number.isFinite(item.price) && item.price > 0).length;
+      if (successfulCount > 0) {
+        priceCache.timestamp = Date.now();
+        priceCache.data = results;
+      }
+
+      if (successfulCount === 0) {
+        console.error('[API /api/prices] cTrader returned no valid quotes.');
+        return res.status(503).json({
+          status: 'unavailable',
+          code: 'NO_LIVE_QUOTES',
+          message: 'No live prices are currently available from cTrader.',
+          prices: results,
+          cached: false,
+        });
+      }
+
+      return res.json({
+        status: successfulCount === approved.length ? 'ok' : 'partial',
+        prices: results,
+        cached: false,
+      });
+    } catch (error) {
+      const errorName = error instanceof Error ? error.name : 'UnknownError';
+      console.error('[API /api/prices] request failed.', { errorName });
+      return res.status(503).json({
+        status: 'unavailable',
+        code: 'PRICE_FEED_UNAVAILABLE',
+        message: 'Live prices are temporarily unavailable.',
+        prices: [],
+        cached: false,
+      });
     }
   });
 

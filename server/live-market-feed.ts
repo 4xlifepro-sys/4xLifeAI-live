@@ -72,17 +72,27 @@ function toCandle(bar: any): Candle | null {
   return decodeTrendbar(bar, digits);
 }
 
+export function getMissingCTraderCredentialNames(): string[] {
+  const missingCredentials = ['CTRADER_CLIENT_ID', 'CTRADER_CLIENT_SECRET', 'CTRADER_ACCESS_TOKEN', 'CTRADER_ACCOUNT_ID']
+    .filter(name => !process.env[name]?.trim());
+  if (!missingCredentials.includes('CTRADER_ACCOUNT_ID') && !/^\d+$/.test(process.env.CTRADER_ACCOUNT_ID || '')) {
+    missingCredentials.push('CTRADER_ACCOUNT_ID');
+  }
+  return missingCredentials;
+}
+
 async function getClient() {
   if (ctClient) return ctClient;
   if (connectingPromise) return connectingPromise;
 
+  const missingCredentials = getMissingCTraderCredentialNames();
+  if (missingCredentials.length > 0) {
+    throw new Error(`Missing required cTrader environment variables: ${missingCredentials.join(', ')}`);
+  }
+
   const accountId = Number(process.env.CTRADER_ACCOUNT_ID);
   const accessToken = process.env.CTRADER_ACCESS_TOKEN;
   const environment = (process.env.CTRADER_ENVIRONMENT || 'demo') as any;
-
-  if (!accountId || !accessToken) {
-    throw new Error('Live market feed credentials missing');
-  }
 
   connectingPromise = connect({
     environment,

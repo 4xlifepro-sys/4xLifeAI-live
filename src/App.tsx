@@ -21,6 +21,7 @@ import Trades from './pages/Trades';
 import Plans from './pages/Plans';
 import AICoach from './pages/AICoach';
 import ChartAnalyzer from './pages/ChartAnalyzer';
+import ChartAnalysisStats from './pages/ChartAnalysisStats';
 import Support from './pages/Support';
 import License from './pages/License';
 import Signals from './pages/Signals';
@@ -407,6 +408,7 @@ function GlobalLayout() {
           <Route path="/validation" element={<ProtectedRoute><ValidationAnalytics /></ProtectedRoute>} />
           <Route path="/ai-coach" element={<ProtectedRoute><AICoach /></ProtectedRoute>} />
           <Route path="/chart-analyzer" element={<ProtectedRoute><ChartAnalyzer /></ProtectedRoute>} />
+          <Route path="/chart-analyzer/stats" element={<ProtectedRoute><ChartAnalysisStats /></ProtectedRoute>} />
           <Route path="/calculators" element={<ProtectedRoute><Calculators /></ProtectedRoute>} />
           <Route path="/signals" element={<ProtectedRoute><Signals /></ProtectedRoute>} />
         </Routes>
@@ -418,17 +420,13 @@ function GlobalLayout() {
             <div className="flex items-center gap-3">
               <Logo size={24} />
               <span className="font-bold text-sm tracking-tight text-white font-sans">4xLifeAI</span>
-              <span className="text-xs text-[#5D6B80] border-l border-[#202735] pl-3">Premium Signal Intelligence</span>
+              <span className="text-xs text-[#5D6B80] border-l border-[#202735] pl-3">Chart Analysis Beta</span>
             </div>
             
             <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-8 text-xs text-[#8A95A5]">
-              <div>
-                Signal Intelligence Platform
-              </div>
+              <div>Screenshot-only educational analysis</div>
               <div className="hidden sm:block text-[#202735]">|</div>
-              <div>
-                Status: <span className="text-emerald-400 font-semibold">● ACTIVE NODE</span>
-              </div>
+              <div>Beta · No live market data checked</div>
             </div>
 
             <div className="text-xs text-[#5D6B80] text-center">
@@ -436,6 +434,7 @@ function GlobalLayout() {
               <div className="mt-1">Developed by <span className="text-cyan-400 font-semibold">Tofik Mohammed</span></div>
             </div>
           </div>
+          <p className="mx-auto mt-6 max-w-3xl text-center text-xs leading-5 text-[#8A95A5]">Educational analysis from screenshots only. No live price, news or volume checked. Not financial advice. Trading carries risk of loss.</p>
         </div>
       </footer>
     </div>

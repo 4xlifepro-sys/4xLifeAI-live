@@ -2,14 +2,13 @@ import type { ChartImageInput } from './chart-analysis-request.js';
 import { validateChartEvidence } from './chart-evidence-validator.js';
 import type { ScreenshotEvidence } from './chart-evidence-schema.js';
 
-const EVIDENCE_PROMPT = `Read both attached chart screenshots together. You are only an evidence reader. Do not make a trading decision, recommend a direction, calculate or suggest an entry, stop loss, target, risk/reward, confidence, or publication instruction. Do not use news, calendar data, external market data, prior knowledge, or assumptions.
+const EVIDENCE_PROMPT = `Inspect exactly the two attached chart screenshots together. Return STRICT JSON only, with the exact evidence schema below. These images are the sole source. Do not decide BUY or SELL. Do not output trade direction, entry, stop, targets, confidence, or an analysis recommendation. Do not use news, calendars, external market data, prior knowledge, or assumptions.
 
-For each image, report only what is visibly readable in that image: instrument label, chart timeframe label, visible prices with the exact source category (CANDLE_CLOSE, PRICE_MARKER, or OTHER_VISIBLE), brief visible chart structure, legible support/resistance/liquidity/FVG levels only if clearly shown, and visible evidence that a candle is closed or confirmed. Include uncertainties and contradictions; do not fill unknowns with guesses. Prices must be numeric only when all digits are clearly visible. Keep the images in attachment order.
+For each screenshot, read only information clearly visible in the price axis, OHLC header, last-price marker, candle data, and date/time labels. Ignore crosshair labels, floating price tags away from the last-price marker, broker bid/ask or BUY/SELL spread boxes, broker/platform names, and toolbar text. The current_price_source must identify the actual source and be one of PRICE_AXIS, OHLC_HEADER, LAST_PRICE_MARKER, CANDLE; if unclear use null for both source and price. Normalize symbols to common market symbols (Gold Spot / U.S. Dollar -> XAUUSD, Bitcoin / U.S. Dollar -> BTCUSD, Nasdaq 100 -> NAS100, GBP/JPY -> GBPJPY). Strip broker names. The pair must be one 1H screenshot and one 15M screenshot of the same instrument, with clearly matching chart times; chart_time must be an ISO timestamp including timezone or null.
 
-Return JSON only with this shape:
-{"charts":[{"instrument":null,"timeframe":null,"visiblePrices":[{"value":null,"source":"UNKNOWN","visibleLabel":null}],"structure":null,"visibleLevels":[{"kind":null,"value":null}],"closedCandleEvidence":null,"uncertainties":[],"conflicts":[]},{"instrument":null,"timeframe":null,"visiblePrices":[{"value":null,"source":"UNKNOWN","visibleLabel":null}],"structure":null,"visibleLevels":[{"kind":null,"value":null}],"closedCandleEvidence":null,"uncertainties":[],"conflicts":[]}]}.
+visible_high and visible_low must be legible values from the displayed axis. swing_points may include only actual visible turning points with a legible price and time; each point source must be PRICE_AXIS, OHLC_HEADER, LAST_PRICE_MARKER, or CANDLE. key_levels must be explicitly labeled/legible values; never invent a level. For candles, include only OHLC values that are explicitly readable, fully closed, and timestamped; do not estimate values from pixels. List up to 30 candles in chronological order. If any field is not clearly legible use null or an empty list. extended_move must be true/false only when the visible swing sequence clearly supports it, otherwise null. broken_levels may list only visible key-level prices.
 
-Use null or empty arrays for unreadable information. The result is evidence, never a signal.`;
+Exact JSON shape: {"screenshots":[{"symbol":null,"timeframe":null,"chart_time":null,"current_price":null,"current_price_source":null,"visible_high":null,"visible_low":null,"swing_points":[{"price":null,"type":"HIGH","time":null,"source":"CANDLE"}],"key_levels":[{"price":null,"type":"SUPPORT","source":"PRICE_AXIS"}],"candles":[{"time":null,"open":null,"high":null,"low":null,"close":null,"closed":true}],"broken_levels":[],"extended_move":null},{"symbol":null,"timeframe":null,"chart_time":null,"current_price":null,"current_price_source":null,"visible_high":null,"visible_low":null,"swing_points":[],"key_levels":[],"candles":[],"broken_levels":[],"extended_move":null}]}. Unknown number/time/symbol fields are null; use arrays [] if no confirmed items. Do not add any keys.`;
 
 export interface GeminiChartReader {
   models: {
@@ -18,8 +17,8 @@ export interface GeminiChartReader {
 }
 
 function emptyEvidence(): ScreenshotEvidence {
-  const evidence = validateChartEvidence({ charts: [{}, {}] });
-  evidence.validationIssues.unshift('Gemini returned an empty or invalid evidence response.');
+  const evidence = validateChartEvidence({ screenshots: [{}, {}] });
+  evidence.validationIssues.unshift('Gemini returned an empty or invalid response.');
   return evidence;
 }
 

@@ -255,7 +255,7 @@ export default function Plans() {
                   <p className="text-[#8A95A5] mb-8 text-sm leading-relaxed">
                     {plan.name === 'Free' 
                       ? "Explore the core intelligence of algorithmic market analysis absolutely free." 
-                      : "Unlock complete premium analytical scanners, instant notifications, and institutional elite execution templates."}
+                      : "Unlock complete premium analytical scanners, instant notifications, and screenshot-based chart analysis tools."}
                   </p>
                   <ul className="space-y-4 mb-auto text-[#E0E4EA]">
                     {plan.features.map((feature: string, idx: number) => (

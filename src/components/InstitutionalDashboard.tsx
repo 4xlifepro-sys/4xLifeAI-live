@@ -94,6 +94,7 @@ interface DashboardData {
   tagline: string;
   session: string; // "LONDON SESSION"
   pairCount: number;
+  priceStatus: "available" | "unavailable";
   weekendMode?: string; // e.g. "Crypto & Metals only" — omit if not weekend
   clockUtc: string;
   stats: {
@@ -124,6 +125,7 @@ const sampleData: DashboardData = {
   tagline: "Premium Signal Intelligence",
   session: "LONDON SESSION",
   pairCount: 10,
+  priceStatus: "available",
   weekendMode: "Crypto & Metals only",
   clockUtc: "07:41:02 UTC",
   stats: {
@@ -284,7 +286,7 @@ function isValidNewsTime(value?: string): boolean {
 // Component
 // ---------------------------------------------------------------------------
 
-export default function Dashboard({ data }: { data?: DashboardData }) {
+export default function Dashboard({ data }: { data: DashboardData }) {
   const [clearState, setClearState] = useState<string | null>(null);
   const clearActiveSignals = async () => {
     setClearState("CLEARING...");
@@ -302,7 +304,7 @@ export default function Dashboard({ data }: { data?: DashboardData }) {
       setClearState(error?.message || "Unable to clear signals");
     }
   };
-  const d = data ?? sampleData;
+  const d = data;
 
   const totalWatchlist = useMemo(
     () => d.watchlist.reduce((sum, g) => sum + g.items.length, 0),
@@ -356,8 +358,8 @@ export default function Dashboard({ data }: { data?: DashboardData }) {
       {/* ---------------- Trust strip ---------------- */}
       <div className="x4-trust">
         <div className="x4-trust__inner">
-          <span className="x4-trust__item">
-            <span className="x4-trust__icon">◆</span> Real-time broker data
+          <span className="x4-trust__item" role="status">
+            <span className="x4-trust__icon">◆</span> Prices {d.priceStatus}
           </span>
           <span className="x4-trust__sep" />
           <span className="x4-trust__item">
@@ -480,6 +482,8 @@ export default function Dashboard({ data }: { data?: DashboardData }) {
           <div className="x4-section__head">
             <h2>Market Watchlist</h2>
           </div>
+
+          {d.priceStatus === "unavailable" && <p className="x4-prices-unavailable" role="status">Prices unavailable</p>}
 
           {d.watchlist.map((group) => (
             <div className="x4-group" key={group.label}>
@@ -885,6 +889,14 @@ const CSS = `
 }
 
 .x4-muted { color: var(--x4-text-dim); }
+.x4-prices-unavailable {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--x4-line);
+  border-radius: 8px;
+  color: var(--x4-text-dim);
+  font-size: 13px;
+}
 .up { color: var(--x4-green); }
 .down { color: var(--x4-red); }
 

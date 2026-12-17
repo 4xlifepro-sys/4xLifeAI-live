@@ -4,21 +4,54 @@ import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-process.env.GEMINI_API_KEY = 'screenshot-test-key';
+process.env.GEMINI_API_KEY = 'fake-screenshot-test-key';
 
 const { validateChartAnalysisRequest } = await import('./server/chart-analysis-request.ts');
 const { validateChartEvidence } = await import('./server/chart-evidence-validator.ts');
 const { registerChartAnalysisRoute } = await import('./server/chart-analysis-route.ts');
 const { readScreenshotEvidence } = await import('./server/screenshot-reader.ts');
-const { decideScreenshotTrade } = await import('./server/screenshot-strategy.ts');
-const { formatChartAnalysisResponse } = await import('./server/chart-analysis-response.ts');
+const { decideScreenshotTrade, isLimitOrderExpired, isLimitOrderInvalidated, managementPlan, validateTradeLevels } = await import('./server/screenshot-strategy.ts');
+const { summarizeChartAnalysisLogs } = await import('./server/chart-analysis-store.ts');
+const { getMissingCTraderCredentialNames } = await import('./server/live-market-feed.ts');
+const { adaptCtraderData } = await import('./src/lib/adaptCtraderData.ts');
 
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nm9sAAAAASUVORK5CYII=';
 const validRequest = { imageBase64: png, imageBase64_2: png };
-const validEvidence = {
-  charts: [
-    { instrument: 'EURUSD', timeframe: '1H', visiblePrices: [{ value: 1.0825, source: 'CANDLE_CLOSE', visibleLabel: 'C 1.0825' }], structure: 'Visible higher swing high', visibleLevels: [], closedCandleEvidence: 'Candle is closed', uncertainties: [], conflicts: [] },
-    { instrument: 'EURUSD', timeframe: '15M', visiblePrices: [{ value: 1.0822, source: 'PRICE_MARKER', visibleLabel: '1.0822' }], structure: 'Price is near a visible prior low', visibleLevels: [], closedCandleEvidence: null, uncertainties: [], conflicts: [] },
+const now = new Date();
+const chartTime = new Date(now.getTime() - 5 * 60_000).toISOString();
+const dateAt = minutesAgo => new Date(now.getTime() - minutesAgo * 60_000).toISOString();
+const candles15m = Array.from({ length: 20 }, (_, index) => ({
+  time: new Date(now.getTime() - (20 - index) * 15 * 60_000).toISOString(),
+  open: 100,
+  high: 100.6,
+  low: 99.6,
+  close: index % 2 ? 100.1 : 100.2,
+  closed: true,
+}));
+const validReading = {
+  screenshots: [
+    {
+      symbol: 'XAUUSD', timeframe: '1H', chart_time: chartTime, current_price: 100,
+      current_price_source: 'LAST_PRICE_MARKER', visible_high: 110, visible_low: 90,
+      swing_points: [
+        { price: 105, type: 'HIGH', time: dateAt(180), source: 'CANDLE' },
+        { price: 108, type: 'HIGH', time: dateAt(60), source: 'CANDLE' },
+        { price: 94, type: 'LOW', time: dateAt(120), source: 'CANDLE' },
+        { price: 97, type: 'LOW', time: dateAt(30), source: 'CANDLE' },
+      ],
+      key_levels: [{ price: 95, type: 'SUPPORT', source: 'PRICE_AXIS' }, { price: 108, type: 'RESISTANCE', source: 'OHLC_HEADER' }],
+      candles: [], broken_levels: [], extended_move: false,
+    },
+    {
+      symbol: 'GOLD SPOT / U.S. DOLLAR PEPPERSTONE', timeframe: '15M', chart_time: chartTime, current_price: 100,
+      current_price_source: 'LAST_PRICE_MARKER', visible_high: 103, visible_low: 97,
+      swing_points: [
+        { price: 102, type: 'HIGH', time: dateAt(45), source: 'CANDLE' },
+        { price: 98, type: 'LOW', time: dateAt(30), source: 'CANDLE' },
+      ],
+      key_levels: [{ price: 98, type: 'SUPPORT', source: 'PRICE_AXIS' }, { price: 102, type: 'RESISTANCE', source: 'PRICE_AXIS' }],
+      candles: candles15m, broken_levels: [], extended_move: false,
+    },
   ],
 };
 
@@ -38,104 +71,391 @@ async function withServer(register, run) {
 
 function testAuth(req, res, next) {
   if (req.headers.authorization !== 'Bearer screenshot-test') return res.status(401).json({ error: 'Test authorization required' });
+  req.user = { id: 'user-1' };
   next();
 }
 
-test('request validation requires exactly two real image data URIs', () => {
+function evidenceFrom(reading = validReading) {
+  return validateChartEvidence(reading);
+}
+
+function strategyReading({ direction, orderType }) {
+  const reading = structuredClone(validReading);
+  const oneHour = reading.screenshots[0];
+  const fifteenMinute = reading.screenshots[1];
+  oneHour.symbol = 'XAUUSD';
+  oneHour.visible_high = 111;
+  oneHour.visible_low = 89;
+  oneHour.swing_points = direction === 'BUY'
+    ? [
+      { price: 108, type: 'HIGH', time: dateAt(180), source: 'CANDLE' },
+      { price: 92, type: 'LOW', time: dateAt(150), source: 'CANDLE' },
+      { price: 110, type: 'HIGH', time: dateAt(90), source: 'CANDLE' },
+      { price: 95, type: 'LOW', time: dateAt(30), source: 'CANDLE' },
+    ]
+    : [
+      { price: 110, type: 'HIGH', time: dateAt(180), source: 'CANDLE' },
+      { price: 95, type: 'LOW', time: dateAt(150), source: 'CANDLE' },
+      { price: 108, type: 'HIGH', time: dateAt(90), source: 'CANDLE' },
+      { price: 92, type: 'LOW', time: dateAt(30), source: 'CANDLE' },
+    ];
+  oneHour.key_levels = [];
+  oneHour.current_price = 100;
+  fifteenMinute.symbol = 'XAUUSD';
+  fifteenMinute.visible_high = 103;
+  fifteenMinute.visible_low = 97;
+  fifteenMinute.current_price = orderType === 'buy_limit' ? 102.5 : orderType === 'sell_limit' ? 97.5 : direction === 'BUY' ? 100.05 : 99.95;
+  fifteenMinute.swing_points = direction === 'BUY'
+    ? [
+      { price: 101, type: 'HIGH', time: dateAt(45), source: 'CANDLE' },
+      { price: 99, type: 'LOW', time: dateAt(40), source: 'CANDLE' },
+      { price: 102, type: 'HIGH', time: dateAt(20), source: 'CANDLE' },
+      { price: 99.5, type: 'LOW', time: dateAt(10), source: 'CANDLE' },
+    ]
+    : [
+      { price: 102, type: 'HIGH', time: dateAt(45), source: 'CANDLE' },
+      { price: 100, type: 'LOW', time: dateAt(40), source: 'CANDLE' },
+      { price: 101, type: 'HIGH', time: dateAt(20), source: 'CANDLE' },
+      { price: 99, type: 'LOW', time: dateAt(10), source: 'CANDLE' },
+    ];
+  fifteenMinute.key_levels = [{
+    price: 100,
+    type: orderType === 'buy_limit' ? 'RESISTANCE' : orderType === 'sell_limit' ? 'SUPPORT' : direction === 'BUY' ? 'SUPPORT' : 'RESISTANCE',
+    source: 'PRICE_AXIS',
+  }];
+  fifteenMinute.broken_levels = orderType === 'buy_limit' || orderType === 'sell_limit' ? [100] : [];
+  fifteenMinute.candles = candles15m.map((candle, index) => ({
+    ...candle,
+    open: 100,
+    high: 101.5,
+    low: 98.5,
+    close: index === candles15m.length - 1 ? (direction === 'BUY' ? 100.2 : 99.8) : 100.1,
+  }));
+  return reading;
+}
+
+function memoryStore() {
+  const records = [];
+  return {
+    records,
+    async save(userId, analysis) {
+      records.push({ userId, id: `log-${records.length + 1}`, analysis });
+      return { id: records[records.length - 1].id };
+    },
+    async list(userId) {
+      return records.filter(record => record.userId === userId).map(record => ({
+        id: record.id,
+        strategy_version: record.analysis.strategyVersion,
+        symbol: record.analysis.symbol,
+        screenshot_time: record.analysis.screenshotTime,
+        generated_at: record.analysis.generatedAt,
+        decision: record.analysis.decision,
+        order_type: record.analysis.orderType,
+        entry: record.analysis.entry,
+        stop_loss: record.analysis.stopLoss,
+        take_profits: record.analysis.takeProfits,
+        expiry_candles: record.analysis.expiryCandles,
+        management_style: record.analysis.managementStyle,
+        filled: null,
+        result_r: null,
+        outcome: null,
+      }));
+    },
+    async updateOutcome(userId, id, outcome, filled) {
+      const row = records.find(record => record.userId === userId && record.id === id);
+      if (!row || row.analysis.decision === 'NO_TRADE') return false;
+      row.outcome = { outcome, filled };
+      return true;
+    },
+  };
+}
+
+test('cTrader feed reports only missing credential names and validates account ID format', () => {
+  const names = ['CTRADER_CLIENT_ID', 'CTRADER_CLIENT_SECRET', 'CTRADER_ACCESS_TOKEN', 'CTRADER_ACCOUNT_ID'];
+  const previous = new Map(names.map(name => [name, process.env[name]]));
+  try {
+    for (const name of names) delete process.env[name];
+    assert.deepEqual(getMissingCTraderCredentialNames(), names);
+    process.env.CTRADER_CLIENT_ID = 'configured';
+    process.env.CTRADER_CLIENT_SECRET = 'configured';
+    process.env.CTRADER_ACCESS_TOKEN = 'configured';
+    process.env.CTRADER_ACCOUNT_ID = 'not-a-number';
+    assert.deepEqual(getMissingCTraderCredentialNames(), ['CTRADER_ACCOUNT_ID']);
+  } finally {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+
+test('request validation accepts exactly two valid screenshots', () => {
   assert.equal(validateChartAnalysisRequest(validRequest).ok, true);
   assert.equal(validateChartAnalysisRequest({ imageBase64: png }).ok, false);
   assert.equal(validateChartAnalysisRequest({ ...validRequest, extra: png }).ok, false);
   assert.equal(validateChartAnalysisRequest({ imageBase64: 'data:image/png;base64,abcd', imageBase64_2: png }).ok, false);
 });
 
-test('evidence validation flags missing, conflicting, or mismatched screenshot evidence', () => {
-  assert.deepEqual(validateChartEvidence(validEvidence).validationIssues, []);
-  const mismatched = validateChartEvidence({ charts: [validEvidence.charts[0], { ...validEvidence.charts[1], instrument: 'GBPUSD' }] });
-  assert.ok(mismatched.validationIssues.some(issue => issue.includes('different instruments')));
-  const unclear = validateChartEvidence({ charts: [{}, {}] });
-  assert.ok(unclear.validationIssues.length > 0);
-  const conflicting = validateChartEvidence({ charts: [{ ...validEvidence.charts[0], conflicts: ['Structure conflicts with visible levels'] }, validEvidence.charts[1]] });
-  assert.ok(conflicting.validationIssues.some(issue => issue.includes('Structure conflicts')));
+test('symbol normalization strips broker labels and recognizes requested instruments', () => {
+  const names = ['Gold Spot / U.S. Dollar Pepperstone', 'BTC/USD OANDA', 'NASDAQ 100 FXCM', 'GBP/JPY IC Markets'];
+  const expected = ['XAUUSD', 'BTCUSD', 'NAS100', 'GBPJPY'];
+  for (const [index, name] of names.entries()) {
+    const reading = structuredClone(validReading);
+    reading.screenshots[0].symbol = name;
+    reading.screenshots[1].symbol = name;
+    const evidence = evidenceFrom(reading);
+    assert.equal(evidence.charts[0].instrument, expected[index]);
+    assert.equal(evidence.charts[1].instrument, expected[index]);
+  }
 });
 
-test('one Gemini request receives both screenshots and returns NO TRADE without side effects', async () => {
+test('instrument mismatch and 1H/15M ordering are validated', () => {
+  const mismatched = structuredClone(validReading);
+  mismatched.screenshots[1].symbol = 'GBPUSD';
+  assert.ok(evidenceFrom(mismatched).validationIssues.some(issue => issue.includes('different instruments')));
+  const sameTf = structuredClone(validReading);
+  sameTf.screenshots[1].timeframe = '1H';
+  assert.ok(evidenceFrom(sameTf).validationIssues.some(issue => issue.includes('one 1H chart and one 15M chart')));
+});
+
+test('crosshair and spread-box prices are rejected as evidence sources', () => {
+  const reading = structuredClone(validReading);
+  reading.screenshots[1].current_price_source = 'CROSSHAIR';
+  reading.screenshots[1].current_price = 102;
+  reading.screenshots[1].key_levels.push({ price: 101.9, type: 'RESISTANCE', source: 'SPREAD_BOX' });
+  const evidence = evidenceFrom(reading);
+  assert.equal(evidence.charts[1].currentPrice, null);
+  assert.equal(evidence.charts[1].keyLevels.some(level => level.price === 101.9), false);
+  assert.ok(evidence.validationIssues.some(issue => issue.includes('source is not allowed')));
+});
+
+test('BUY and SELL level order passes; reversed levels and TP1 below 1.5R reject', () => {
+  const buy = validateTradeLevels('BUY', 100, 98, 103, [100, 98, 103]);
+  const sell = validateTradeLevels('SELL', 100, 102, 97, [100, 102, 97]);
+  assert.equal(buy.valid, true);
+  assert.equal(buy.riskReward, 1.5);
+  assert.equal(sell.valid, true);
+  assert.equal(validateTradeLevels('BUY', 100, 101, 103, [100, 101, 103]).reason, 'LEVEL_ORDER_INVALID');
+  assert.equal(validateTradeLevels('BUY', 100, 98, 102, [100, 98, 102]).reason, 'TP1_RR_BELOW_1_5');
+  assert.equal(validateTradeLevels('BUY', 100, 98, 103, [100, 98]).reason, 'LEVEL_NOT_VISIBLE');
+});
+
+test('stale screenshots return context-only NO TRADE and never expose levels', () => {
+  const reading = structuredClone(validReading);
+  reading.screenshots[0].chart_time = new Date(now.getTime() - 5 * 60 * 60_000).toISOString();
+  reading.screenshots[1].chart_time = reading.screenshots[0].chart_time;
+  const result = decideScreenshotTrade(evidenceFrom(reading), { direction: 'BUY', entry: 100 });
+  assert.equal(result.decision, 'NO_TRADE');
+  assert.match(result.reason, /context only/);
+  assert.equal(result.entry, null);
+  assert.equal(result.stopLoss, null);
+});
+
+test('spike candle rule identifies a recent range above three times baseline', () => {
+  const normal = evidenceFrom();
+  assert.equal(decideScreenshotTrade(normal).warnings.some(warning => warning.includes('three times')), false);
+  const reading = structuredClone(validReading);
+  reading.screenshots[1].candles[19].high = 105;
+  const result = decideScreenshotTrade(evidenceFrom(reading));
+  assert.equal(result.decision, 'NO_TRADE');
+  assert.ok(result.warnings.some(warning => warning.includes('three times')));
+  assert.match(result.reason, /High volatility/);
+});
+
+test('limit ideas expire after eight 15M candles and invalidate on broken level', () => {
+  assert.equal(isLimitOrderExpired(7), false);
+  assert.equal(isLimitOrderExpired(8), true);
+  assert.equal(isLimitOrderInvalidated('BUY', 96, 97), true);
+  assert.equal(isLimitOrderInvalidated('SELL', 104, 103), true);
+});
+
+test('sample evidence produces validated market and limit BUY/SELL ideas plus fail-closed NO_TRADE', () => {
+  const cases = [
+    { direction: 'BUY', orderType: 'market', decision: 'BUY' },
+    { direction: 'SELL', orderType: 'market', decision: 'SELL' },
+    { direction: 'BUY', orderType: 'buy_limit', decision: 'BUY' },
+    { direction: 'SELL', orderType: 'sell_limit', decision: 'SELL' },
+  ];
+  for (const scenario of cases) {
+    const evidence = evidenceFrom(strategyReading(scenario));
+    const result = decideScreenshotTrade(evidence, undefined, { now, managementStyle: 'A' });
+    assert.equal(result.decision, scenario.decision, `${scenario.direction} ${scenario.orderType}: ${result.reason}`);
+    assert.equal(result.orderType, scenario.orderType);
+    assert.equal(result.confidence === 'low' || result.confidence === 'medium', true);
+    assert.ok(result.entry && result.stopLoss);
+    assert.ok(result.takeProfits[0].riskReward >= 1.5);
+    assert.equal(result.strategyVersion, 'v0.1');
+  }
+  const noTrade = decideScreenshotTrade(evidenceFrom(), undefined, { now });
+  assert.equal(noTrade.decision, 'NO_TRADE');
+  assert.equal(noTrade.entry, null);
+  assert.equal(noTrade.stopLoss, null);
+  assert.deepEqual(noTrade.takeProfits, []);
+  assert.match(managementPlan('A'), /50% at TP1/);
+  assert.match(managementPlan('B'), /no breakeven/);
+  assert.match(managementPlan('C'), /TP1, TP2, and TP3/);
+  assert.match(managementPlan('D'), /single target/);
+});
+
+
+test('Gemini receives both screenshots once and is asked for evidence only', async () => {
   let calls = 0;
   let sentRequest;
-  const ai = { models: { generateContent: async request => { calls++; sentRequest = request; return { text: JSON.stringify(validEvidence) }; } } };
-  await withServer(app => registerChartAnalysisRoute(app, testAuth, ai), async base => {
+  const ai = { models: { generateContent: async request => { calls++; sentRequest = request; return { text: JSON.stringify(validReading) }; } } };
+  const checked = validateChartAnalysisRequest(validRequest);
+  const evidence = await readScreenshotEvidence(ai, checked.images);
+  assert.equal(calls, 1);
+  assert.equal(evidence.charts[0].instrument, 'XAUUSD');
+  const parts = sentRequest.contents[0].parts;
+  assert.equal(parts.length, 3);
+  assert.match(parts[0].text, /Do not decide BUY or SELL/);
+  assert.match(parts[0].text, /current_price_source/);
+  assert.match(parts[0].text, /crosshair/i);
+  assert.equal(parts[1].inlineData.data, png.split(',')[1]);
+  assert.equal(parts[2].inlineData.data, png.split(',')[1]);
+  assert.equal(sentRequest.config.temperature, 0);
+});
+
+test('analysis route saves every successful NO_TRADE result and exposes private stats/outcome APIs', async () => {
+  const store = memoryStore();
+  let calls = 0;
+  const ai = { models: { generateContent: async () => { calls++; return { text: JSON.stringify(validReading) }; } } };
+  await withServer(app => registerChartAnalysisRoute(app, testAuth, ai, store), async base => {
     const response = await fetch(`${base}/api/chart-analyzer`, {
-      method: 'POST',
-      headers: { authorization: 'Bearer screenshot-test', 'content-type': 'application/json' },
-      body: JSON.stringify(validRequest),
+      method: 'POST', headers: { authorization: 'Bearer screenshot-test', 'content-type': 'application/json' }, body: JSON.stringify(validRequest),
     });
     assert.equal(response.status, 200);
     const payload = await response.json();
-    assert.equal(payload.success, true);
-    assert.deepEqual(Object.keys(payload.analysis).sort(), ['decision', 'reason', 'screenshots']);
-    assert.equal(payload.analysis.decision, 'NO TRADE');
-    assert.match(payload.analysis.reason, /BUY and SELL are disabled/);
-    assert.deepEqual(payload.analysis.screenshots.map(chart => chart.timeframe), ['1H', '15M']);
-    assert.deepEqual(payload.analysis.screenshots.map(chart => chart.instrument), ['EURUSD', 'EURUSD']);
-    assert.equal(payload.analysis.screenshots[0].visiblePrices[0].value, 1.0825);
-    assert.equal(payload.analysis.screenshots[0].visiblePrices[0].source, 'CANDLE_CLOSE');
-    assert.equal('marketStructure' in payload.analysis, false);
-    assert.equal('support' in payload.analysis, false);
-    assert.equal('calendar' in payload.analysis, false);
+    assert.equal(payload.analysis.decision, 'NO_TRADE');
+    assert.equal(payload.analysis.strategy_version, 'v0.1');
+    assert.equal(payload.analysis.entry, null);
+    assert.equal(typeof payload.log_id, 'string');
+    assert.equal(store.records.length, 1);
+
+    const statsResponse = await fetch(`${base}/api/chart-analyzer/logs`, { headers: { authorization: 'Bearer screenshot-test' } });
+    const stats = await statsResponse.json();
+    assert.equal(stats.logs.length, 1);
+    assert.equal(stats.stats.strategy_version, 'v0.1');
+    assert.equal(stats.stats.count, 1);
+    assert.equal('public_claims_allowed' in stats.stats, false);
+
+    const outcomeResponse = await fetch(`${base}/api/chart-analyzer/logs/${payload.log_id}/outcome`, {
+      method: 'PATCH', headers: { authorization: 'Bearer screenshot-test', 'content-type': 'application/json' },
+      body: JSON.stringify({ outcome: 'NEVER_TRIGGERED', filled: false, tp1_hit: false }),
+    });
+    assert.equal(outcomeResponse.status, 404);
   });
   assert.equal(calls, 1);
-  const parts = sentRequest.contents[0].parts;
-  assert.equal(parts.length, 3);
-  assert.equal(parts[1].inlineData.data, png.split(',')[1]);
-  assert.equal(parts[2].inlineData.data, png.split(',')[1]);
 });
 
-test('missing Gemini fields yield NO TRADE with explicit warnings', () => {
-  const evidence = validateChartEvidence({ charts: [{}, {}] });
-  const decision = decideScreenshotTrade(evidence);
-  assert.equal(decision.decision, 'NO TRADE');
-  assert.equal(decision.entry, null);
-  assert.equal(decision.stopLoss, null);
-  assert.ok(decision.warnings.length > 0);
+test('log table missing, insert returns failure, or insert throws without blocking analysis', async () => {
+  const ai = { models: { generateContent: async () => ({ text: JSON.stringify(validReading) }) } };
+  const stores = [
+    null,
+    { save: async () => null, list: async () => null, updateOutcome: async () => false },
+    { save: async () => { throw new Error('table not found'); }, list: async () => null, updateOutcome: async () => false },
+  ];
+  for (const store of stores) {
+    await withServer(app => registerChartAnalysisRoute(app, testAuth, ai, store), async base => {
+      const response = await fetch(`${base}/api/chart-analyzer`, {
+        method: 'POST', headers: { authorization: 'Bearer screenshot-test', 'content-type': 'application/json' }, body: JSON.stringify(validRequest),
+      });
+      assert.equal(response.status, 200);
+      const payload = await response.json();
+      assert.equal(payload.success, true);
+      assert.equal(payload.analysis.decision, 'NO_TRADE');
+      assert.equal(payload.analysis.strategy_version, 'v0.1');
+      assert.equal(payload.log_id, null);
+    });
+  }
+  const throwingLogStore = {
+    save: async () => null,
+    list: async () => { throw new Error('private database failure'); },
+    updateOutcome: async () => { throw new Error('private database failure'); },
+  };
+  await withServer(app => registerChartAnalysisRoute(app, testAuth, ai, throwingLogStore), async base => {
+    const statsResponse = await fetch(`${base}/api/chart-analyzer/logs`, { headers: { authorization: 'Bearer screenshot-test' } });
+    assert.equal(statsResponse.status, 503);
+    assert.equal((await statsResponse.json()).error, 'Analysis history is temporarily unavailable.');
+    const updateResponse = await fetch(`${base}/api/chart-analyzer/logs/log-1/outcome`, {
+      method: 'PATCH', headers: { authorization: 'Bearer screenshot-test', 'content-type': 'application/json' },
+      body: JSON.stringify({ outcome: 'SL_HIT', filled: true, tp1_hit: false }),
+    });
+    assert.equal(updateResponse.status, 503);
+    assert.equal((await updateResponse.json()).error, 'Outcome logging is temporarily unavailable.');
+  });
 });
 
-test('malformed Gemini JSON is fail-closed and Gemini failures do not use fallback analysis', async () => {
-  const reader = { models: { generateContent: async () => ({ text: 'not-json' }) } };
+
+test('malformed JSON, provider failure, and timeout have no alternate AI fallback', async () => {
   const checked = validateChartAnalysisRequest(validRequest);
-  const malformed = await readScreenshotEvidence(reader, checked.images);
+  const malformed = await readScreenshotEvidence({ models: { generateContent: async () => ({ text: 'not-json' }) } }, checked.images);
   assert.ok(malformed.validationIssues.length > 0);
-  let fallbackCalls = 0;
-  await withServer(app => registerChartAnalysisRoute(app, testAuth, { models: { generateContent: async () => { fallbackCalls++; throw Object.assign(new Error('provider unavailable'), { status: 503 }); } } }), async base => {
+  assert.equal(decideScreenshotTrade(malformed).decision, 'NO_TRADE');
+  const pending = new Promise(() => {});
+  await assert.rejects(() => readScreenshotEvidence({ models: { generateContent: async () => pending } }, checked.images, 5), error => error.name === 'GeminiTimeoutError');
+  const store = memoryStore();
+  await withServer(app => registerChartAnalysisRoute(app, testAuth, { models: { generateContent: async () => { throw Object.assign(new Error('provider unavailable'), { status: 503 }); } } }, store), async base => {
     const response = await fetch(`${base}/api/chart-analyzer`, {
-      method: 'POST',
-      headers: { authorization: 'Bearer screenshot-test', 'content-type': 'application/json' },
-      body: JSON.stringify(validRequest),
+      method: 'POST', headers: { authorization: 'Bearer screenshot-test', 'content-type': 'application/json' }, body: JSON.stringify(validRequest),
     });
     assert.equal(response.status, 503);
-    const payload = await response.json();
-    assert.equal(payload.success, false);
-    assert.equal(payload.code, 'ANALYSIS_UNAVAILABLE');
+    assert.equal((await response.json()).code, 'ANALYSIS_UNAVAILABLE');
+    assert.equal(store.records.length, 0);
   });
-  assert.equal(fallbackCalls, 1);
 });
 
-test('timed out Gemini request is surfaced as unavailable', async () => {
-  const pending = new Promise(() => {});
-  const checked = validateChartAnalysisRequest(validRequest);
-  await assert.rejects(() => readScreenshotEvidence({ models: { generateContent: async () => pending } }, checked.images, 5), error => error.name === 'GeminiTimeoutError');
+test('chart-analysis migration is additive, idempotent, and scopes authenticated reads by owner', () => {
+  const migration = readFileSync(new URL('./supabase-chart-analysis-logs.sql', import.meta.url), 'utf8');
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS public\.chart_analysis_logs/);
+  assert.match(migration, /ALTER TABLE public\.chart_analysis_logs ENABLE ROW LEVEL SECURITY/);
+  assert.match(migration, /FROM pg_policies[\s\S]*policyname = 'chart_analysis_logs_select_own'/);
+  assert.match(migration, /auth\.uid\(\) = user_id/);
+  assert.doesNotMatch(migration, /DROP POLICY|DROP TABLE|TRUNCATE/i);
 });
 
-test('chart analyzer only renders the validated no-trade screenshot contract', () => {
+test('statistics stay non-promotional until 50 completed R outcomes', () => {
+  const summary = summarizeChartAnalysisLogs([{ filled: true, result_r: 1 }, { filled: false, result_r: null }]);
+  assert.equal(summary.count, 2);
+  assert.equal(summary.completed_outcomes, 1);
+  assert.equal('public_claims_allowed' in summary, false);
+});
+
+test('Chart Analyzer UI shows Strategy v0.1 and no WAIT/legacy result fields', () => {
   const source = readFileSync(new URL('./src/pages/ChartAnalyzer.tsx', import.meta.url), 'utf8');
-  assert.match(source, /isAnalysisResult\(data\.analysis\)/);
-  assert.match(source, /result\.screenshots\.map/);
-  assert.doesNotMatch(source, /Timeframes aligned|No high-impact news|\bWAIT\b|\btrend\b|\bmomentum\b|\bbreakout\b|\bpullback\b|marketStructure|support:|resistance:|result\.reasoning|result\.warnings|result\.evidence|calendar|result\.screenshots\.map\([^)]*\.structure/);
-  assert.match(source, /Screenshot details/);
-  assert.match(source, /!screenshot\.instrument &&/);
-  assert.match(source, /!screenshot\.timeframe &&/);
-  assert.match(source, /\{result\.reason\}/);
+  assert.match(source, /strategy_version/);
+  assert.match(source, /1H context screenshot/);
+  assert.match(source, /15M entry screenshot/);
+  assert.match(source, /NO_TRADE/);
+  assert.match(source, /Strategy v0\.1 log/);
+  assert.doesNotMatch(source, /\bWAIT\b|timeframe_alignment|direction: 'BUY'|result\.direction|result\.(?:news|calendar)|trend_bias/);
+  const statsSource = readFileSync(new URL('./src/pages/ChartAnalysisStats.tsx', import.meta.url), 'utf8');
+  assert.match(statsSource, /Win rate/);
+  assert.match(statsSource, /Never triggered/);
 });
 
-test('server runtime no longer contains the legacy chart or calendar decision path', () => {
+test('missing or invalid prices are labeled unavailable without exposing provider errors', () => {
+  const providerError = 'private cTrader diagnostic text';
+  const unavailable = adaptCtraderData({ prices: [{ pair: 'EURUSD', price: null, digits: null, error: providerError }] });
+  assert.equal(unavailable.priceStatus, 'unavailable');
+  assert.equal(unavailable.pairCount, 0);
+  assert.equal(JSON.stringify(unavailable).includes(providerError), false);
+
+  const partial = adaptCtraderData({ prices: [
+    { pair: 'EURUSD', price: 1.08, digits: 5 },
+    { pair: 'XAUUSD', price: null, digits: null, error: providerError },
+  ] });
+  assert.equal(partial.priceStatus, 'available');
+  assert.equal(partial.pairCount, 1);
+
+  const source = readFileSync(new URL('./src/components/InstitutionalDashboard.tsx', import.meta.url), 'utf8');
+  assert.ok(source.includes('Prices {d.priceStatus}'));
+  assert.match(source, /Prices unavailable/);
+  assert.doesNotMatch(source, /Real-time broker data/);
+});
+
+test('server registers the one authenticated screenshot-only analyzer route', () => {
   const source = readFileSync(new URL('./server.ts', import.meta.url), 'utf8');
   assert.match(source, /registerChartAnalysisRoute\(app, requireAuth, ai\)/);
   assert.doesNotMatch(source, /chartAnalyzerPrompt|readVisibleChartHeaderData|ff_calendar_thisweek\.json|publishManualSignal|publishBuiltSignal|extractCopilotSignal/);

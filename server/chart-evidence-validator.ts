@@ -1,27 +1,56 @@
-import type { ChartEvidence, ScreenshotEvidence, VisibleLevelEvidence, VisiblePriceEvidence, VisiblePriceSource } from './chart-evidence-schema.js';
+import type { CandleEvidence, ChartEvidence, KeyLevelEvidence, KeyLevelType, ScreenshotEvidence, SwingPointEvidence, SwingType } from './chart-evidence-schema.js';
 
-const PRICE_SOURCES = new Set<VisiblePriceSource>(['CANDLE_CLOSE', 'PRICE_MARKER', 'OTHER_VISIBLE', 'UNKNOWN']);
 const TIMEFRAME_PATTERN = /^(?:1|2|3|4|5|6|8|10|12|15|20|30|45|60)M$|^(?:1|2|3|4|6|8|12)H$|^(?:1|2|3)D$|^1W$|^1MO$/;
+const KEY_LEVEL_TYPES = new Set<KeyLevelType>(['SUPPORT', 'RESISTANCE', 'OTHER']);
+const SWING_TYPES = new Set<SwingType>(['HIGH', 'LOW']);
+const SAFE_SOURCES = new Set(['PRICE_AXIS', 'OHLC_HEADER', 'LAST_PRICE_MARKER', 'CANDLE']);
+const BROKER_NAMES = [
+  'PEPPERSTONE', 'PEPPER', 'ICMARKETS', 'ICMARKET', 'FOREXCOM', 'THINKMARKETS', 'EIGHTCAP',
+  'FPMARKETS', 'CAPITALCOM', 'TRADINGVIEW', 'OANDA', 'FXCM', 'EXNESS', 'XM', 'CMC', 'IG',
+].sort((first, second) => second.length - first.length);
+const SYMBOL_ALIASES: Record<string, string> = {
+  GOLD: 'XAUUSD', GOLDSPOT: 'XAUUSD', GOLDUSD: 'XAUUSD', GOLDSPOTUSD: 'XAUUSD',
+  GOLDSPOTUSDOLLAR: 'XAUUSD', XAU: 'XAUUSD', XAUUSD: 'XAUUSD', XAUUSDSPOT: 'XAUUSD',
+  SILVER: 'XAGUSD', SILVERUSD: 'XAGUSD', SILVERSPOTUSD: 'XAGUSD', XAG: 'XAGUSD', XAGUSD: 'XAGUSD',
+  BITCOIN: 'BTCUSD', BITCOINUSD: 'BTCUSD', BTC: 'BTCUSD', BTCUSD: 'BTCUSD',
+  NAS100: 'NAS100', NASDAQ100: 'NAS100', USTEC: 'NAS100', NDX: 'NAS100',
+  GBPJPY: 'GBPJPY',
+};
+const PRICE_DEDUPE_RATIO = 0.001;
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
-function safeText(value: unknown, maximum = 500): string | null {
+function safeText(value: unknown, maximum = 240): string | null {
   if (typeof value !== 'string') return null;
   const text = value.trim().slice(0, maximum);
   return text || null;
-}
-
-function safeTextList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === 'string').map(item => item.trim().slice(0, 300)).filter(Boolean).slice(0, 20);
 }
 
 function normalizePrice(value: unknown): number | null {
   if (typeof value !== 'number' && typeof value !== 'string') return null;
   const price = Number(String(value).replace(/,/g, '').trim());
   return Number.isFinite(price) && price > 0 ? price : null;
+}
+
+function stripBrokerName(value: string): string {
+  let symbol = value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  for (const broker of BROKER_NAMES) {
+    const brokerIndex = symbol.indexOf(broker);
+    if (brokerIndex === 0) symbol = symbol.slice(broker.length);
+    else if (brokerIndex > 0) symbol = symbol.slice(0, brokerIndex);
+  }
+  return symbol.replace(/(?:\d{1,2}(?:MO|M|H|D|W))$/i, '');
+}
+
+function normalizeInstrument(value: unknown): string | null {
+  const label = safeText(value, 80);
+  if (!label) return null;
+  const symbol = stripBrokerName(label);
+  if (!symbol) return null;
+  if (SYMBOL_ALIASES[symbol]) return SYMBOL_ALIASES[symbol];
+  return /^[A-Z]{6}$/.test(symbol) || /^[A-Z]{2,8}\d{1,4}$/.test(symbol) ? symbol : null;
 }
 
 function normalizeTimeframe(value: unknown): string | null {
@@ -32,98 +61,122 @@ function normalizeTimeframe(value: unknown): string | null {
   if (timeframe === 'MN1') timeframe = '1MO';
   if (timeframe === 'D1') timeframe = '1D';
   if (timeframe === 'W1') timeframe = '1W';
-  if (!TIMEFRAME_PATTERN.test(timeframe)) return null;
-  return timeframe;
+  return TIMEFRAME_PATTERN.test(timeframe) ? timeframe : null;
 }
 
-function normalizeInstrument(value: unknown): string | null {
-  const instrument = safeText(value, 32)?.toUpperCase().replace(/[^A-Z0-9]/g, '') || null;
-  return instrument;
+function normalizeChartTime(value: unknown): string | null {
+  const text = safeText(value, 80);
+  if (!text || !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)) return null;
+  const date = new Date(text);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
 
-function normalizePriceSource(value: unknown): VisiblePriceSource {
-  const source = String(value || '').trim().toUpperCase();
-  return PRICE_SOURCES.has(source as VisiblePriceSource) ? source as VisiblePriceSource : 'UNKNOWN';
+function normalizeKeyLevelType(value: unknown): KeyLevelType | null {
+  const type = String(value || '').trim().toUpperCase();
+  return KEY_LEVEL_TYPES.has(type as KeyLevelType) ? type as KeyLevelType : null;
+}
+
+function deduplicateKeyLevels(levels: KeyLevelEvidence[]): KeyLevelEvidence[] {
+  const unique: KeyLevelEvidence[] = [];
+  for (const level of levels) {
+    const nearby = unique.find(existing => Math.abs(existing.price - level.price) <= Math.max(existing.price, level.price) * PRICE_DEDUPE_RATIO);
+    if (!nearby) unique.push({ ...level });
+    else if (nearby.type !== level.type) nearby.type = 'OTHER';
+  }
+  return unique;
 }
 
 function normalizeChart(value: unknown, image: 1 | 2, issues: string[]): ChartEvidence {
   const chart = asRecord(value);
-  const instrument = normalizeInstrument(chart.instrument);
+  const instrument = normalizeInstrument(chart.symbol ?? chart.instrument);
   const timeframe = normalizeTimeframe(chart.timeframe);
-  if (!instrument) issues.push(`Image ${image}: instrument is missing or unreadable.`);
+  const chartTime = normalizeChartTime(chart.chart_time);
+  if (!instrument) issues.push(`Image ${image}: instrument is missing, unreadable, or not recognized.`);
   if (!timeframe) issues.push(`Image ${image}: timeframe is missing, unreadable, or invalid.`);
+  if (!chartTime) issues.push(`Image ${image}: chart timestamp is missing or has no verifiable timezone.`);
 
-  const visiblePrices: VisiblePriceEvidence[] = [];
-  if (Array.isArray(chart.visiblePrices) && chart.visiblePrices.length > 0) {
-    for (const item of chart.visiblePrices.slice(0, 20)) {
-      const price = asRecord(item);
-      const value = normalizePrice(price.value);
-      const source = normalizePriceSource(price.source);
-      const visibleLabel = safeText(price.visibleLabel, 80);
-      if (value === null || source === 'UNKNOWN') {
-        issues.push(`Image ${image}: a visible price or its source is unclear.`);
-        continue;
-      }
-      visiblePrices.push({ value, source, visibleLabel });
-    }
-  } else {
-    issues.push(`Image ${image}: visible price evidence is missing.`);
-  }
-  if (Array.isArray(chart.visiblePrices) && chart.visiblePrices.length === 0) {
-    issues.push(`Image ${image}: visible price evidence is missing.`);
-  }
+  const priceSource = String(chart.current_price_source || '').toUpperCase();
+  const currentPrice = SAFE_SOURCES.has(priceSource) ? normalizePrice(chart.current_price) : null;
+  if (currentPrice === null) issues.push(`Image ${image}: last price is unreadable or its source is not allowed.`);
 
-  const visibleLevels: VisibleLevelEvidence[] = [];
-  if (Array.isArray(chart.visibleLevels)) {
-    for (const item of chart.visibleLevels.slice(0, 30)) {
-      const level = asRecord(item);
-      const value = normalizePrice(level.value);
-      if (value === null) {
-        issues.push(`Image ${image}: a chart level is unclear and was omitted.`);
-        continue;
-      }
-      visibleLevels.push({ kind: safeText(level.kind, 40), value });
+  const visibleHigh = normalizePrice(chart.visible_high);
+  const visibleLow = normalizePrice(chart.visible_low);
+  if (visibleHigh === null || visibleLow === null || visibleLow >= visibleHigh) issues.push(`Image ${image}: visible chart range is missing or conflicting.`);
+
+  const swingPoints: SwingPointEvidence[] = [];
+  if (Array.isArray(chart.swing_points)) {
+    for (const rawPoint of chart.swing_points.slice(0, 20)) {
+      const point = asRecord(rawPoint);
+      const price = normalizePrice(point.price);
+      const type = String(point.type || '').toUpperCase() as SwingType;
+      if (price === null || !SWING_TYPES.has(type) || !SAFE_SOURCES.has(String(point.source || '').toUpperCase())) continue;
+      if (visibleHigh !== null && visibleLow !== null && (price < visibleLow || price > visibleHigh)) continue;
+      swingPoints.push({ price, type, time: normalizeChartTime(point.time) });
     }
   }
+  if (swingPoints.length < 2) issues.push(`Image ${image}: at least two clear visible swing points are required.`);
+
+  const keyLevels: KeyLevelEvidence[] = [];
+  if (Array.isArray(chart.key_levels)) {
+    for (const rawLevel of chart.key_levels.slice(0, 30)) {
+      const level = asRecord(rawLevel);
+      const price = normalizePrice(level.price);
+      const type = normalizeKeyLevelType(level.type);
+      const source = String(level.source || '').toUpperCase();
+      if (price === null || !type || !SAFE_SOURCES.has(source)) continue;
+      if (visibleHigh !== null && visibleLow !== null && (price < visibleLow || price > visibleHigh)) continue;
+      keyLevels.push({ price, type, source: source as KeyLevelEvidence['source'] });
+    }
+  }
+
+  const candles: CandleEvidence[] = [];
+  if (Array.isArray(chart.candles)) {
+    for (const rawCandle of chart.candles.slice(-30)) {
+      const candle = asRecord(rawCandle);
+      const open = normalizePrice(candle.open);
+      const high = normalizePrice(candle.high);
+      const low = normalizePrice(candle.low);
+      const close = normalizePrice(candle.close);
+      if (open === null || high === null || low === null || close === null || candle.closed !== true || low > Math.min(open, close) || high < Math.max(open, close)) continue;
+      candles.push({ time: normalizeChartTime(candle.time), open, high, low, close, closed: true });
+    }
+  }
+  if (timeframe === '15M' && candles.length < 20) issues.push('The 15M screenshot does not provide 20 readable closed candles for range and spike checks.');
+
+  const brokenLevels = Array.isArray(chart.broken_levels)
+    ? chart.broken_levels.map(normalizePrice).filter((price): price is number => price !== null && keyLevels.some(level => level.price === price))
+    : [];
+  const extendedMove = typeof chart.extended_move === 'boolean' ? chart.extended_move : null;
 
   return {
     image,
     instrument,
     timeframe,
-    visiblePrices,
-    structure: safeText(chart.structure),
-    visibleLevels,
-    closedCandleEvidence: safeText(chart.closedCandleEvidence),
-    uncertainties: safeTextList(chart.uncertainties),
-    conflicts: safeTextList(chart.conflicts),
+    chartTime,
+    currentPrice,
+    visibleHigh,
+    visibleLow,
+    swingPoints,
+    keyLevels: deduplicateKeyLevels(keyLevels),
+    candles,
+    brokenLevels: [...new Set(brokenLevels)],
+    extendedMove,
   };
-}
-
-function comparisonInstrument(value: string | null): string | null {
-  if (!value) return null;
-  if (['GOLD', 'GOLDUSD', 'XAU', 'XAUUSDM'].includes(value)) return 'XAUUSD';
-  if (['SILVER', 'XAG'].includes(value)) return 'XAGUSD';
-  return value;
 }
 
 export function validateChartEvidence(value: unknown): ScreenshotEvidence {
   const issues: string[] = [];
   const result = asRecord(value);
-  const rawCharts = Array.isArray(result.charts) ? result.charts : [];
-  if (rawCharts.length !== 2) issues.push('Gemini did not return evidence for both screenshots.');
+  const rawCharts = Array.isArray(result.screenshots) ? result.screenshots : [];
+  if (rawCharts.length !== 2) issues.push('Gemini did not return evidence for exactly two screenshots.');
   const first = normalizeChart(rawCharts[0], 1, issues);
   const second = normalizeChart(rawCharts[1], 2, issues);
 
-  if (first.instrument && second.instrument && comparisonInstrument(first.instrument) !== comparisonInstrument(second.instrument)) {
-    issues.push('The two screenshots show different instruments.');
-  }
-  if (first.timeframe && second.timeframe && first.timeframe === second.timeframe) {
-    issues.push('The two screenshots show the same timeframe, so timeframe ordering cannot be verified.');
-  }
-
-  for (const [index, chart] of [first, second].entries()) {
-    for (const conflict of chart.conflicts) issues.push(`Image ${index + 1}: ${conflict}`);
-    for (const uncertainty of chart.uncertainties) issues.push(`Image ${index + 1}: ${uncertainty}`);
+  if (first.instrument && second.instrument && first.instrument !== second.instrument) issues.push('The two screenshots show different instruments.');
+  const timeframes = new Set([first.timeframe, second.timeframe]);
+  if (!timeframes.has('1H') || !timeframes.has('15M') || first.timeframe === second.timeframe) issues.push('Screenshots must show one 1H chart and one 15M chart.');
+  if (first.chartTime && second.chartTime && Math.abs(Date.parse(first.chartTime) - Date.parse(second.chartTime)) > 60_000) {
+    issues.push('The screenshots do not show a verifiably aligned chart time.');
   }
 
   return { charts: [first, second], validationIssues: [...new Set(issues)] };
