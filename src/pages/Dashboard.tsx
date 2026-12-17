@@ -1,12 +1,34 @@
 import { useEffect, useState, useMemo } from 'react';
 import { supabase } from '../lib/supabase';
+import { adaptCtraderData, type AdapterOverrides } from '../lib/adaptCtraderData';
 import InstitutionalDashboard from '../components/InstitutionalDashboard';
 import { useAuth } from '../context/AuthContext';
 
 export default function Dashboard() {
   const { isAdmin } = useAuth();
+  const [rawPrices, setRawPrices] = useState<any>(null);
   const [allSignals, setAllSignals] = useState<any[]>([]);
   const [closedSignals, setClosedSignals] = useState<any[]>([]);
+  const fallbackPrices = {
+    prices: [],
+    cached: true
+  };
+
+  // Fetch prices from /api/prices
+  useEffect(() => {
+    let mounted = true;
+    const fetchPrices = async () => {
+      try {
+        const r = await fetch('/api/prices');
+        if (!r.ok) return;
+        const d = await r.json();
+        if (mounted) setRawPrices(d);
+      } catch {}
+    };
+    fetchPrices();
+    const pi = setInterval(fetchPrices, 5000);
+    return () => { mounted = false; clearInterval(pi); };
+  }, []);
 
   // Fetch signals from Supabase
   useEffect(() => {
@@ -47,6 +69,12 @@ export default function Dashboard() {
   }, []);
 
   const dashboardData = useMemo(() => {
+    const safeRawPrices = rawPrices || fallbackPrices;
+
+    const prices = Object.fromEntries((safeRawPrices.prices || [])
+      .filter((item: any) => item?.pair && Number.isFinite(Number(item.price)))
+      .map((item: any) => [item.pair, Number(item.price)]));
+
     const active = allSignals.filter(s => s.is_active !== false && ['LIVE', 'TP1_HIT', 'TP2_HIT'].includes(s.status));
     const closed = [...closedSignals, ...allSignals.filter(s => s.is_active === false || ['CLOSED', 'TP3_HIT', 'STOP_LOSS_HIT'].includes(s.status))];
 
@@ -83,7 +111,7 @@ export default function Dashboard() {
     if (withRR.length > 0) {
       let sum = 0;
       withRR.forEach(s => {
-        const entry = s.entry || 0;
+        const entry = s.entry || prices[s.pair] || 0;
         const risk = Math.abs(entry - s.sl);
         const reward = Math.abs(s.tp1 - entry);
         if (risk > 0) sum += reward / risk;
@@ -111,7 +139,12 @@ export default function Dashboard() {
 
     const activeMapped = active.map(s => {
       const isLong = s.direction === 'BUY' || s.direction === 'LONG' || s.signal === 'BUY';
-      const entry = s.entry_price || s.entry || 0;
+      const entry = s.entry_price || s.entry || prices[s.pair] || 0;
+      const currentPrice = prices[s.pair] || entry;
+      const pips = calcPips(s.pair, entry, currentPrice) * (isLong ? 1 : -1);
+      let status: 'profit' | 'loss' | 'pending' = 'pending';
+      if (pips > 0) status = 'profit';
+      else if (pips < 0) status = 'loss';
       let tier: 'Strong' | 'Good' | 'Valid' = 'Valid';
       const conf = s.aiConfidence ?? s.confidence ?? 0;
       if (conf >= 80) tier = 'Strong';
@@ -126,10 +159,11 @@ export default function Dashboard() {
         tp2: s.tp2 || 0,
         tp3: s.tp3 || undefined,
         confidence: Number(s.aiConfidence ?? s.confidence ?? 0),
-        status: 'pending' as const,
+        status,
         tradeStatus: s.status,
         breakEvenActive: Boolean(s.breakeven_at),
         isAdmin,
+        statusPips: Math.abs(pips),
         tier,
         openedAgo: daysAgo(s.created_at || s.timestamp || ''),
           news: (() => {
@@ -195,27 +229,32 @@ export default function Dashboard() {
       return { pair: s.pair, direction: isLong ? 'LONG' as const : 'SHORT' as const, entry, exit, result, pips: Number(pips.toFixed(1)), closedAt };
     });
 
-    return {
-      isAdmin,
-      brand: '4xLifeAI',
-      tagline: 'Screenshot analysis beta',
-      stats: {
-        winRate30d,
-        signalsThisMonth: monthSignals,
-        signalsSince: 'Since ' + monthStart.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-        wins: monthWins.length,
-        losses: monthLosses.length,
-        activeCount: activeMapped.length,
-        bullishCount: activeMapped.filter(signal => signal.direction === 'LONG').length,
-        bearishCount: activeMapped.filter(signal => signal.direction === 'SHORT').length,
-        avgRR,
-        totalPipsClosed,
-      },
+    const h = new Date().getUTCHours();
+    let sessionName = 'SYDNEY SESSION';
+    if (h >= 13 && h < 17) sessionName = 'NEW YORK SESSION';
+    else if (h >= 7 && h < 13) sessionName = 'LONDON SESSION';
+    else if (h >= 0 && h < 7) sessionName = 'TOKYO SESSION';
+
+    const d = new Date().getUTCDay();
+    let weekendMode: string | undefined;
+    if (d === 6 || (d === 5 && h >= 22) || (d === 0 && h < 22)) {
+      weekendMode = 'Crypto & Metals only';
+    }
+
+    const overrides: AdapterOverrides = {
       activeSignals: activeMapped,
       recentSignals: latestSignals,
       history: historyMapped,
+      stats: { winRate30d, signalsThisMonth: monthSignals, signalsSince: 'Since ' + monthStart.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }), wins: monthWins.length, losses: monthLosses.length, avgRR, totalPipsClosed },
+      session: sessionName,
+      weekendMode,
     };
-  }, [allSignals, closedSignals, isAdmin]);
+
+    const adapted = adaptCtraderData(safeRawPrices, overrides);
+
+    adapted.clockUtc = new Date().toISOString().slice(11, 19) + ' UTC';
+    return adapted;
+  }, [rawPrices, allSignals]);
 
   return <InstitutionalDashboard data={dashboardData} />;
 }

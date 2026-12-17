@@ -42,7 +42,7 @@ export default function Home() {
             Two charts. One <span className="bg-gradient-to-r from-cyan-300 to-blue-400 bg-clip-text text-transparent">evidence-led</span> plan.
           </h1>
           <p className="mx-auto mt-6 max-w-3xl text-base leading-7 text-slate-300 sm:text-lg">
-            AI chart analysis and trade ideas from your screenshots. Upload aligned 1H and 15M charts for the same instrument and moment to review visible structure, risk, and invalidation — including NO_TRADE when the evidence is not good enough.
+            Submit aligned 1H and 15M screenshots. Review visible structure, entry levels, risk, and invalidation in one clear result — including NO_TRADE when the evidence is not good enough.
           </p>
           <div className="mt-8 flex flex-col justify-center gap-3 sm:flex-row">
             <Link to="/chart-analyzer" className="inline-flex items-center justify-center gap-2 rounded-xl bg-cyan-400 px-6 py-3.5 text-sm font-extrabold text-slate-950 transition hover:bg-cyan-300">

@@ -157,9 +157,9 @@ function GlobalLayout() {
         <div className="absolute inset-0 bg-gradient-to-r from-blue-500/5 via-teal-500/5 to-blue-500/5 pointer-events-none" />
         <p className="text-xs text-[#8A95A5] font-sans tracking-wider flex flex-wrap items-center justify-center gap-2 relative z-10">
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 font-black text-[10px] uppercase tracking-widest border border-blue-500/20">
-            SCREENSHOT ANALYSIS BETA
+            LIVE PLATFORM
           </span>
-          <span className="font-semibold text-slate-300">AI chart analysis and trade ideas from your screenshots.</span>
+          <span className="font-semibold text-slate-300">Trade Smarter. Live Bigger.</span>
           <span className="text-white font-black text-sm tracking-widest uppercase hover:text-blue-400 transition-colors drop-shadow-[0_0_10px_rgba(59,130,246,0.5)]">
             4xLifeAI
           </span>
@@ -423,6 +423,12 @@ function GlobalLayout() {
               <span className="text-xs text-[#5D6B80] border-l border-[#202735] pl-3">Chart Analysis Beta</span>
             </div>
             
+            <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-8 text-xs text-[#8A95A5]">
+              <div>Screenshot-only educational analysis</div>
+              <div className="hidden sm:block text-[#202735]">|</div>
+              <div>Beta · No live market data checked</div>
+            </div>
+
             <div className="text-xs text-[#5D6B80] text-center">
               &copy; 2026 4xLifeAI. All rights reserved.
               <div className="mt-1">Developed by <span className="text-cyan-400 font-semibold">Tofik Mohammed</span></div>

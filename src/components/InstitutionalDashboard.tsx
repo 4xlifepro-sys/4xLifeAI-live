@@ -7,8 +7,9 @@ import { useEffect } from "react";
  * 4xLifeAI — Professional Trading Terminal Dashboard
  * ============================================================================
  *
- * DESIGN DIRECTION: focused screenshot-analysis workspace with concise trade ideas,
- * readable risk levels, and a dark cyan-accent palette.
+ * DESIGN DIRECTION: Institutional trading terminal (Bloomberg/Reuters-inspired),
+ * not a generic SaaS dashboard. Dense, monospaced, amber/cyan accent system on
+ * a near-black terminal background.
  *
  * HOW TO WIRE THIS UP (for the coding agent):
  * - Replace the `sampleData` object below with real data from your API.
@@ -22,6 +23,21 @@ import { useEffect } from "react";
 // ---------------------------------------------------------------------------
 // Types — match these to your real API response shape
 // ---------------------------------------------------------------------------
+
+type Trend = "BULL" | "BEAR" | "NEUTRAL";
+
+interface WatchlistItem {
+  pair: string;
+  price: number;
+  trend: Trend;
+  changePct?: number; // 24h % change, optional
+}
+
+interface WatchlistGroup {
+  label: string; // "FOREX" | "METALS" | "CRYPTO"
+  code: string; // "FX" | "MT" | "CR" — short badge shown next to label
+  items: WatchlistItem[];
+}
 
 interface ActiveSignal {
   id?: string;
@@ -76,6 +92,11 @@ interface DashboardData {
   isAdmin?: boolean;
   brand: string;
   tagline: string;
+  session: string; // "LONDON SESSION"
+  pairCount: number;
+  priceStatus: "available" | "unavailable";
+  weekendMode?: string; // e.g. "Crypto & Metals only" — omit if not weekend
+  clockUtc: string;
   stats: {
     winRate30d: number; // 0-100
     winRateTrend?: "up" | "down" | "flat";
@@ -91,6 +112,7 @@ interface DashboardData {
   };
   activeSignals: ActiveSignal[];
   recentSignals: RecentSignal[];
+  watchlist: WatchlistGroup[];
   history: ClosedSignal[];
 }
 
@@ -98,7 +120,7 @@ interface DashboardData {
 // Sample data — used only when no `data` prop is supplied (preview mode)
 // ---------------------------------------------------------------------------
 
-const sampleData = {
+const sampleData: DashboardData = {
   brand: "4xLifeAI",
   tagline: "Premium Signal Intelligence",
   session: "LONDON SESSION",
@@ -196,6 +218,10 @@ function fmtPrice(n: number): string {
   return n.toFixed(n < 10 ? 5 : 4);
 }
 
+function trendClass(t: Trend): string {
+  return t === "BULL" ? "x4-pill--bull" : t === "BEAR" ? "x4-pill--bear" : "x4-pill--neutral";
+}
+
 function newsCountdown(value?: string): string | null {
   if (!value) return null;
   const timestamp = new Date(value).getTime();
@@ -280,27 +306,72 @@ export default function Dashboard({ data }: { data: DashboardData }) {
   };
   const d = data;
 
+  const totalWatchlist = useMemo(
+    () => d.watchlist.reduce((sum, g) => sum + g.items.length, 0),
+    [d.watchlist]
+  );
+
   return (
     <div className="x4-root">
       <style>{CSS}</style>
 
+      {/* ---------------- Ticker strip (signature element) ---------------- */}
+      <div className="x4-ticker" aria-hidden="true">
+        <div className="x4-ticker__track">
+          {[...d.watchlist.flatMap((g) => g.items), ...d.watchlist.flatMap((g) => g.items)].map(
+            (item, i) => (
+              <span className="x4-ticker__item" key={i}>
+                <span className="x4-ticker__pair">{item.pair}</span>
+                <span className={`x4-ticker__price x4-ticker__price--${item.trend.toLowerCase()}`}>{fmtPrice(item.price)}</span>
+                <span className={`x4-ticker__chg ${item.changePct != null && item.changePct >= 0 ? "up" : "down"}`}>
+                  {item.changePct != null ? `${item.changePct >= 0 ? "▲" : "▼"} ${Math.abs(item.changePct).toFixed(2)}%` : ""}
+                </span>
+              </span>
+            )
+          )}
+        </div>
+      </div>
 
       {/* ---------------- Header ---------------- */}
       <header className="x4-header">
         <div className="x4-header__left">
+          <span className="x4-live-dot" />
           <span className="x4-brand">{d.brand}</span>
-          <span className="x4-badge x4-badge--beta">SCREENSHOT ANALYSIS</span>
+          <span className="x4-badge x4-badge--live">LIVE</span>
+          <span className="x4-divider" />
+          <span className="x4-session">{d.session}</span>
+          <span className="x4-muted">{d.pairCount} PAIRS</span>
         </div>
         <div className="x4-header__right">
-          <span className="x4-tradelog">TRADE IDEAS</span>
+          <span className="x4-tradelog">TRADE LOG</span>
+          <span className="x4-clock">{d.clockUtc}</span>
         </div>
       </header>
+
+      {d.weekendMode && (
+        <div className="x4-banner">
+          <span className="x4-banner__tag">WEEKEND MODE</span>
+          <span>{d.weekendMode}</span>
+        </div>
+      )}
 
       {/* ---------------- Trust strip ---------------- */}
       <div className="x4-trust">
         <div className="x4-trust__inner">
+          <span className="x4-trust__item" role="status">
+            <span className="x4-trust__icon">◆</span> Prices {d.priceStatus}
+          </span>
+          <span className="x4-trust__sep" />
           <span className="x4-trust__item">
-            <span className="x4-trust__icon">◆</span> Screenshot-based trade ideas for manual review
+            <span className="x4-trust__icon">◆</span> Every signal risk-managed with volatility-based SL
+          </span>
+          <span className="x4-trust__sep" />
+          <span className="x4-trust__item">
+            <span className="x4-trust__icon">◆</span> {totalWatchlist || d.pairCount} instruments scanned continuously
+          </span>
+          <span className="x4-trust__sep" />
+          <span className="x4-trust__item">
+            <span className="x4-trust__icon">◆</span> Full transparent trade history — wins and losses
           </span>
         </div>
       </div>
@@ -335,7 +406,7 @@ export default function Dashboard({ data }: { data: DashboardData }) {
             accent="green"
             label="ACTIVE NOW"
             value={String(d.stats.activeCount)}
-            sub="Open trade ideas"
+            sub="Scanning markets"
             foot={`${d.stats.bullishCount} bullish, ${d.stats.bearishCount} bearish`}
             pulse={d.stats.activeCount > 0}
           />
@@ -360,7 +431,7 @@ export default function Dashboard({ data }: { data: DashboardData }) {
             <div className="x4-empty">
               <div className="x4-empty__spinner" />
               <div className="x4-empty__title">No active signals</div>
-          <div className="x4-empty__sub">Published trade ideas will appear here.</div>
+              <div className="x4-empty__sub">Scanning {totalWatchlist} pairs in real-time</div>
             </div>
           ) : (
             <div className="x4-signals">
@@ -406,6 +477,42 @@ export default function Dashboard({ data }: { data: DashboardData }) {
           )}
         </section>
 
+        {/* ---------------- Watchlist ---------------- */}
+        <section className="x4-section">
+          <div className="x4-section__head">
+            <h2>Market Watchlist</h2>
+          </div>
+
+          {d.priceStatus === "unavailable" && <p className="x4-prices-unavailable" role="status">Prices unavailable</p>}
+
+          {d.watchlist.map((group) => (
+            <div className="x4-group" key={group.label}>
+              <div className="x4-group__label">
+                <span className="x4-group__code">{group.code}</span>
+                {group.label} <span className="x4-muted">({group.items.length})</span>
+              </div>
+              <div className="x4-rows">
+                {group.items.map((item) => (
+                  <div className="x4-row" key={item.pair}>
+                    <div className="x4-row__top">
+                      <span className="x4-row__pair">{item.pair}</span>
+                      <span className={`x4-pill ${trendClass(item.trend)}`}>{item.trend}</span>
+                    </div>
+                    <div className="x4-row__bottom">
+                      <span className={`x4-row__price x4-row__price--${item.trend.toLowerCase()}`}>{fmtPrice(item.price)}</span>
+                      {item.changePct != null && (
+                        <span className={`x4-row__chg ${item.changePct >= 0 ? "up" : "down"}`}>
+                          {item.changePct >= 0 ? "+" : ""}
+                          {item.changePct.toFixed(2)}%
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </section>
 
         {/* ---------------- History ---------------- */}
         <section className="x4-section">
@@ -447,6 +554,9 @@ export default function Dashboard({ data }: { data: DashboardData }) {
       <footer className="x4-footer">
         <span className="x4-footer__brand">
           <strong>{d.brand}</strong> <span className="x4-muted">| {d.tagline}</span>
+        </span>
+        <span className="x4-muted">
+          Status: <span className="x4-node-dot" /> ACTIVE NODE
         </span>
         <span className="x4-muted">© {new Date().getFullYear()} {d.brand}. All rights reserved.</span>
       </footer>
@@ -515,10 +625,10 @@ function ActiveSignalCard({ s }: { s: ActiveSignal }) {
       : s.breakEvenActive
       ? "Stop at Entry - monitoring for breakeven"
       : s.status === "profit"
-      ? "Target progress updated"
+      ? `Live market +${s.statusPips ?? 0} pips`
       : s.status === "loss"
-      ? "Risk level reached"
-      : "Awaiting target update";
+      ? `Live market -${s.statusPips ?? 0} pips`
+      : "Live - waiting for TP1";
 
   const copyLevel = (label: string, value: number) => {
     navigator.clipboard.writeText(String(value));
@@ -638,7 +748,7 @@ function ActiveSignalCard({ s }: { s: ActiveSignal }) {
           />
         </div>
         <span className="x4-signal__progress-label">
-          {s.status === "profit" ? "Target progress updated" : s.status === "loss" ? "Risk level reached" : "Awaiting target update"}
+          {s.status === "profit" ? `+${pipsMoved} toward TP1` : s.status === "loss" ? "Near SL" : "Awaiting move"}
         </span>
       </div>
       <div className="x4-signal__levels">
