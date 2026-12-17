@@ -56,7 +56,7 @@ function deriveOneHourBias(chart: ChartEvidence | null): TrendBias {
   return 'range';
 }
 
-function derive15mStructure(chart: ChartEvidence | null): TrendBias {
+function derive15mStructure(chart: ChartEvidence | null): TrendBias | 'recovering' {
   const ordered = orderedSwings(chart);
   const highs = ordered.filter(point => point.type === 'HIGH');
   const lows = ordered.filter(point => point.type === 'LOW');
@@ -67,6 +67,7 @@ function derive15mStructure(chart: ChartEvidence | null): TrendBias {
   const fallingLows = lows.at(-1)!.price < lows.at(-2)!.price;
   if (risingHighs && risingLows) return 'bullish';
   if (fallingHighs && fallingLows) return 'bearish';
+  if (fallingHighs && risingLows) return 'recovering';
   return 'range';
 }
 
@@ -95,10 +96,11 @@ function isStale(screenshotTakenJustNow: boolean): boolean {
   return !screenshotTakenJustNow;
 }
 
-function describe15m(chart: ChartEvidence | null, structure: TrendBias, spike: boolean): string {
+function describe15m(chart: ChartEvidence | null, structure: TrendBias | 'recovering', spike: boolean): string {
   if (spike) return 'High volatility estimate in the last three visible 15M candles.';
   if (!chart) return '15M structure unavailable.';
-  if (structure === 'bullish') return '15M recovering: visible swing highs and lows are rising.';
+  if (structure === 'recovering') return '15M recovering: visible swing lows are rising while swing highs remain lower.';
+  if (structure === 'bullish') return '15M bullish: visible swing highs and lows are rising.';
   if (structure === 'bearish') return '15M falling: visible swing highs and lows are declining.';
   return chart.swingPoints.length >= 2 ? 'Visible 15M swings are mixed or ranging.' : '15M swings are approximate or incomplete.';
 }
@@ -118,8 +120,9 @@ function nearestSupportResistance(chart: ChartEvidence | null, price: number | n
     })),
     ...chart.brokenLevels.map(level => ({ price: level, type: 'RESISTANCE', source: 'visible broken level' })),
   ];
-  const supports = levels.filter(level => level.type === 'SUPPORT' && (price === null || level.price < price)).sort((first, second) => second.price - first.price);
-  const resistances = levels.filter(level => level.type === 'RESISTANCE' && (price === null || level.price > price)).sort((first, second) => first.price - second.price);
+  const sourcePriority = (source: string) => source.startsWith('15M swing') ? 0 : 1;
+  const supports = levels.filter(level => level.type === 'SUPPORT' && (price === null || level.price < price)).sort((first, second) => second.price - first.price || sourcePriority(first.source) - sourcePriority(second.source));
+  const resistances = levels.filter(level => level.type === 'RESISTANCE' && (price === null || level.price > price)).sort((first, second) => first.price - second.price || sourcePriority(first.source) - sourcePriority(second.source));
   const support = supports[0] ?? (chart.visibleLow !== null && (price === null || chart.visibleLow < price) ? { price: chart.visibleLow, source: 'visible chart low' } : null);
   const resistance = resistances[0] ?? (chart.visibleHigh !== null && (price === null || chart.visibleHigh > price) ? { price: chart.visibleHigh, source: 'visible chart high' } : null);
   return { support: support?.price ?? null, resistance: resistance?.price ?? null, supportSource: support?.source ?? null, resistanceSource: resistance?.source ?? null };
@@ -325,7 +328,7 @@ export function decideScreenshotTrade(
   if (!chart1h || !chart15m || !symbol) warnings.push('A matching 1H and 15M pair could not be verified.');
   if (staleEvidence) warnings.push('Screenshot was marked as not taken just now; context only.');
 
-  if (structure !== 'bullish' && structure !== 'bearish') warnings.push('The 15M swing sequence is mixed or ranging.');
+  if (structure === 'range' || structure === 'unclear') warnings.push('The 15M swing sequence is mixed or ranging.');
   if (chart1h?.extendedMove === true) warnings.push('The visible 1H move is extended; only a low-confidence retest may qualify.');
   if (spike) warnings.push('One of the last three closed 15M candles is larger than three times the preceding average range.');
 

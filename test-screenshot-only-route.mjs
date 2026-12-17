@@ -317,34 +317,38 @@ test('screenshots with missing timezone/date and timestamp-free swings use uploa
   assert.match(contextOnly.reason, /context only/);
 });
 
-test('EURUSD golden screenshot evidence yields bearish 1H, recovering 15M, and no false evidence warnings', () => {
+test('EURUSD golden screenshot evidence yields bearish 1H, recovering 15M, and flags crosshair price mismatch', () => {
   const reading = {
     screenshots: [
       {
-        symbol: 'EURUSD', timeframe: '1H', chart_time: null, current_price: 1.07137,
-        current_price_source: 'PRICE_AXIS', visible_high: 1.0900, visible_low: 1.0663,
+        symbol: 'EURUSD', timeframe: '1H', chart_time: null, current_price: 1.07139,
+        current_price_source: 'LAST_PRICE_MARKER', visible_high: 1.09, visible_low: 1.065,
         swing_points: [
-          { price: 1.081, type: 'HIGH', time: null, source: 'PRICE_AXIS' },
-          { price: 1.075, type: 'HIGH', time: null, source: 'PRICE_AXIS' },
-          { price: 1.071, type: 'LOW', time: null, source: 'PRICE_AXIS' },
-          { price: 1.0665, type: 'LOW', time: null, source: 'PRICE_AXIS' },
+          { price: 1.0902, type: 'HIGH', time: null, source: 'PRICE_AXIS' },
+          { price: 1.0664, type: 'LOW', time: null, source: 'PRICE_AXIS' },
+          { price: 1.0845, type: 'HIGH', time: null, source: 'PRICE_AXIS' },
+          { price: 1.0732, type: 'LOW', time: null, source: 'PRICE_AXIS' },
+          { price: 1.0784, type: 'HIGH', time: null, source: 'PRICE_AXIS' },
+          { price: 1.0745, type: 'LOW', time: null, source: 'PRICE_AXIS' },
+          { price: 1.0724, type: 'HIGH', time: null, source: 'PRICE_AXIS' },
+          { price: 1.0656, type: 'LOW', time: null, source: 'PRICE_AXIS' },
         ],
-        key_levels: [{ price: 1.066, type: 'SUPPORT', source: 'PRICE_AXIS' }, { price: 1.075, type: 'RESISTANCE', source: 'PRICE_AXIS' }],
-        candles: [], broken_levels: [], extended_move: false,
+        key_levels: [], candles: [], broken_levels: [], extended_move: false,
       },
       {
         symbol: 'EURUSD', timeframe: '15M', chart_time: null, current_price: 1.07137,
-        current_price_source: 'PRICE_AXIS', visible_high: 1.0762, visible_low: 1.067,
+        current_price_source: 'LAST_PRICE_MARKER', ohlc_header_price: 1.07407, visible_high: 1.076, visible_low: 1.066,
         swing_points: [
-          { price: 1.069, type: 'HIGH', time: null, source: 'PRICE_AXIS' },
-          { price: 1.068, type: 'LOW', time: null, source: 'PRICE_AXIS' },
-          { price: 1.0705, type: 'HIGH', time: null, source: 'PRICE_AXIS' },
-          { price: 1.0762, type: 'HIGH', time: null, source: 'CANDLE' },
-          { price: 1.0695, type: 'LOW', time: null, source: 'PRICE_AXIS' },
+          { price: 1.0758, type: 'HIGH', time: null, source: 'CANDLE' },
+          { price: 1.0662, type: 'LOW', time: null, source: 'CANDLE' },
+          { price: 1.0725, type: 'HIGH', time: null, source: 'CANDLE' },
+          { price: 1.0673, type: 'LOW', time: null, source: 'CANDLE' },
+          { price: 1.0722, type: 'HIGH', time: null, source: 'CANDLE' },
+          { price: 1.0691, type: 'LOW', time: null, source: 'CANDLE' },
         ],
-        key_levels: [{ price: 1.0695, type: 'SUPPORT', source: 'PRICE_AXIS' }, { price: 1.0705, type: 'RESISTANCE', source: 'PRICE_AXIS' }],
-        candles: [], broken_levels: [], extended_move: false, average_candle_range: 0.00045,
-        recent_candle_ranges: [0.0003, 0.0004, 0.00035], last_candle_direction: 'BULLISH',
+        key_levels: [{ price: 1.069, type: 'SUPPORT', source: 'CANDLE' }, { price: 1.0722, type: 'RESISTANCE', source: 'CANDLE' }],
+        candles: [], broken_levels: [1.0722], extended_move: false, average_candle_range: 0.0008,
+        recent_candle_ranges: [0.0005, 0.0007, 0.0006], last_candle_direction: 'BULLISH',
       },
     ],
   };
@@ -356,8 +360,9 @@ test('EURUSD golden screenshot evidence yields bearish 1H, recovering 15M, and n
   assert.match(result.structure15m, /recovering/i);
   assert.equal(result.decision, 'NO_TRADE');
   assert.ok(!result.warnings.some(warning => /timestamp|timezone|swing points required|readable closed candles|does not provide 20 readable candles|older than three hours|directional bias/i.test(warning)));
-  assert.equal(result.supportResistance.support, 1.0695);
-  assert.equal(result.supportResistance.resistance, 1.0762);
+  assert.ok(result.warnings.some(warning => warning.includes('right-axis last price differs from the OHLC header')));
+  assert.equal(result.supportResistance.support, 1.0691);
+  assert.equal(result.supportResistance.resistance, 1.0722);
   assert.equal(result.supportResistance.resistanceSource, '15M swing high');
   assert.ok(result.supportResistance.resistance > result.currentPrice);
   assert.match(result.whatWouldMakeThisATrade, /readable 15M setup must confirm the 1H direction/);
