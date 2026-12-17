@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from "express";
 import { listDrafts, saveDraft, deleteDraft, listAdminSignals } from './server/signal-draft-store.js';
 import { registerChartAnalysisRoute } from './server/chart-analysis-route.js';
+import { registerCanonicalHostRedirect } from './server/canonical-host-redirect.js';
 import { registerPriceStatusRoute } from './server/price-status-route.js';
 import path from "path";
 import fs from "fs";
@@ -346,6 +347,7 @@ async function startServer() {
     res.setHeader('Content-Security-Policy', "default-src 'self' https: wss: data: blob: 'unsafe-inline'");
     next();
   });
+  registerCanonicalHostRedirect(app);
 
   app.use(express.json({ limit: '30mb' }));
   app.use((req, res, next) => {

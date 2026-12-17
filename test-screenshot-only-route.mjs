@@ -451,6 +451,35 @@ test('prices endpoint fails quietly and the UI has no price-feed dependency', as
   assert.doesNotMatch(component, /Real-time broker data/);
 });
 
+test('apex and HTTP requests redirect to canonical HTTPS www while canonical requests pass through', async () => {
+  await withServer(async app => {
+    app.set('trust proxy', true);
+    const { registerCanonicalHostRedirect } = await import('./server/canonical-host-redirect.ts');
+    registerCanonicalHostRedirect(app);
+    app.get('/chart-analyzer', (_req, res) => res.send('analyzer'));
+  }, async baseUrl => {
+    const apex = await fetch(`${baseUrl}/chart-analyzer?from=apex`, {
+      redirect: 'manual',
+      headers: { 'x-forwarded-host': '4xlifeaipro.com', 'x-forwarded-proto': 'https' },
+    });
+    assert.equal(apex.status, 308);
+    assert.equal(apex.headers.get('location'), 'https://www.4xlifeaipro.com/chart-analyzer?from=apex');
+
+    const insecure = await fetch(`${baseUrl}/chart-analyzer`, {
+      redirect: 'manual',
+      headers: { 'x-forwarded-host': 'www.4xlifeaipro.com', 'x-forwarded-proto': 'http' },
+    });
+    assert.equal(insecure.status, 308);
+    assert.equal(insecure.headers.get('location'), 'https://www.4xlifeaipro.com/chart-analyzer');
+
+    const canonical = await fetch(`${baseUrl}/chart-analyzer`, {
+      redirect: 'manual',
+      headers: { 'x-forwarded-host': 'www.4xlifeaipro.com', 'x-forwarded-proto': 'https' },
+    });
+    assert.equal(canonical.status, 200);
+    assert.equal(await canonical.text(), 'analyzer');
+  });
+});
 test('server registers the one authenticated screenshot-only analyzer route', () => {
   const source = readFileSync(new URL('./server.ts', import.meta.url), 'utf8');
   assert.match(source, /registerChartAnalysisRoute\(app, requireAuth, ai\)/);
