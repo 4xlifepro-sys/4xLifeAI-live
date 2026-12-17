@@ -3,74 +3,28 @@ import type { ChartImageInput } from './chart-analysis-request.js';
 import { validateChartEvidence } from './chart-evidence-validator.js';
 import type { ScreenshotEvidence } from './chart-evidence-schema.js';
 
-const EVIDENCE_PROMPT = `Inspect exactly the two attached chart screenshots together. Return STRICT JSON only and match the supplied response schema. These images are the sole source. Do not decide BUY or SELL. Do not output trade direction, entry, stop, targets, confidence, or a recommendation. Do not use news, calendars, external market data, prior knowledge, or assumptions.
-
-For each screenshot, read only the price axis, OHLC header, actual last-price marker, candles, and date/time labels. Ignore crosshair labels, floating price tags away from the last-price marker, broker bid/ask or BUY/SELL spread boxes, broker/platform names, and toolbar text. Normalize symbols to common symbols (Gold Spot / U.S. Dollar -> XAUUSD, Bitcoin / U.S. Dollar -> BTCUSD, Nasdaq 100 -> NAS100, GBP/JPY -> GBPJPY), and strip broker names. The pair must be one 1H and one 15M screenshot of the same instrument. Do not require matching timestamps or a timezone. If the chart date is not visible, use null.
-
-Read approximate swing highs and lows from visible candle turning points, using price-axis values and an estimated tolerance small enough to reflect the displayed axis scale. Do not require a timestamp for a swing. Return swings in chronological order as seen on the chart. Read the latest visible price and visible high/low range. Set current_price_source to the allowed source that directly marks that last price. Estimate average_candle_range from the visible closed 15M candles and return up to three recent_candle_ranges for spike checks. If candle OHLC is not individually legible, leave candles empty; never invent exact candles. Return last_candle_direction as BULLISH, BEARISH, DOJI, or null. Mark price sources only as PRICE_AXIS, OHLC_HEADER, LAST_PRICE_MARKER, or CANDLE. Never use crosshair or spread-box values. Key levels must be approximate visible swing/axis levels, not invented. Set extended_move only when visible evidence supports it, otherwise null. Return nullable values and empty arrays where evidence is unavailable.
-
-Return exactly two screenshots, one for each image. Do not add keys.`;
+const EVIDENCE_PROMPT = `Inspect the two attached screenshots together. Return strict JSON matching the schema. Do not decide BUY or SELL or give a recommendation. Use only visible chart evidence. Ignore crosshairs, floating labels, broker spread boxes, broker names, and toolbars. Normalize symbols (Gold Spot / U.S. Dollar -> XAUUSD, Bitcoin / U.S. Dollar -> BTCUSD, Nasdaq 100 -> NAS100, GBP/JPY -> GBPJPY). The pair must contain one 1H and one 15M chart of the same instrument. Do not require matching timestamps or a timezone; if chart date/time is unreadable, use null. Read approximate swing highs/lows chronologically and visible support/resistance/broken levels. Never invent prices. Read the last price only from its actual marker, OHLC header, candle, or price axis and identify its price_source. Estimate average and up to three latest 15M candle ranges from visible candles; do not invent OHLC candles. Set extended only when visible evidence supports it. Use null or empty arrays when unreadable. Return exactly two chart objects, one for each screenshot, with no extra keys.`;
 
 const chartSchema = {
   type: Type.OBJECT,
-  propertyOrdering: ['symbol', 'timeframe', 'chart_time', 'current_price', 'current_price_source', 'visible_high', 'visible_low', 'swing_points', 'key_levels', 'candles', 'broken_levels', 'extended_move', 'average_candle_range', 'recent_candle_ranges', 'last_candle_direction'],
-  required: ['symbol', 'timeframe', 'chart_time', 'current_price', 'current_price_source', 'visible_high', 'visible_low', 'swing_points', 'key_levels', 'candles', 'broken_levels', 'extended_move', 'average_candle_range', 'recent_candle_ranges', 'last_candle_direction'],
+  required: ['symbol', 'tf', 'time', 'price', 'price_source', 'high', 'low', 'swing_highs', 'swing_lows', 'supports', 'resistances', 'broken', 'extended', 'avg_range', 'recent_ranges', 'last_dir'],
   properties: {
     symbol: { type: Type.STRING, nullable: true },
-    timeframe: { type: Type.STRING, nullable: true },
-    chart_time: { type: Type.STRING, nullable: true },
-    current_price: { type: Type.NUMBER, nullable: true },
-    current_price_source: { type: Type.STRING, format: 'enum', enum: ['PRICE_AXIS', 'OHLC_HEADER', 'LAST_PRICE_MARKER', 'CANDLE'], nullable: true },
-    visible_high: { type: Type.NUMBER, nullable: true },
-    visible_low: { type: Type.NUMBER, nullable: true },
-    swing_points: {
-      type: Type.ARRAY,
-      maxItems: '30',
-      items: {
-        type: Type.OBJECT,
-        required: ['price', 'type', 'time', 'source'],
-        properties: {
-          price: { type: Type.NUMBER },
-          type: { type: Type.STRING, format: 'enum', enum: ['HIGH', 'LOW'] },
-          time: { type: Type.STRING, nullable: true },
-          source: { type: Type.STRING, format: 'enum', enum: ['PRICE_AXIS', 'OHLC_HEADER', 'LAST_PRICE_MARKER', 'CANDLE'] },
-        },
-      },
-    },
-    key_levels: {
-      type: Type.ARRAY,
-      maxItems: '30',
-      items: {
-        type: Type.OBJECT,
-        required: ['price', 'type', 'source'],
-        properties: {
-          price: { type: Type.NUMBER },
-          type: { type: Type.STRING, format: 'enum', enum: ['SUPPORT', 'RESISTANCE', 'OTHER'] },
-          source: { type: Type.STRING, format: 'enum', enum: ['PRICE_AXIS', 'OHLC_HEADER', 'LAST_PRICE_MARKER', 'CANDLE'] },
-        },
-      },
-    },
-    candles: {
-      type: Type.ARRAY,
-      maxItems: '30',
-      items: {
-        type: Type.OBJECT,
-        required: ['time', 'open', 'high', 'low', 'close', 'closed'],
-        properties: {
-          time: { type: Type.STRING, nullable: true },
-          open: { type: Type.NUMBER },
-          high: { type: Type.NUMBER },
-          low: { type: Type.NUMBER },
-          close: { type: Type.NUMBER },
-          closed: { type: Type.BOOLEAN },
-        },
-      },
-    },
-    broken_levels: { type: Type.ARRAY, maxItems: '30', items: { type: Type.NUMBER } },
-    extended_move: { type: Type.BOOLEAN, nullable: true },
-    average_candle_range: { type: Type.NUMBER, nullable: true },
-    recent_candle_ranges: { type: Type.ARRAY, maxItems: '3', items: { type: Type.NUMBER } },
-    last_candle_direction: { type: Type.STRING, format: 'enum', enum: ['BULLISH', 'BEARISH', 'DOJI'], nullable: true },
+    tf: { type: Type.STRING, format: 'enum', enum: ['1H', '15M'], nullable: true },
+    time: { type: Type.STRING, nullable: true },
+    price: { type: Type.NUMBER, nullable: true },
+    price_source: { type: Type.STRING, format: 'enum', enum: ['PRICE_AXIS', 'OHLC_HEADER', 'LAST_PRICE_MARKER', 'CANDLE'], nullable: true },
+    high: { type: Type.NUMBER, nullable: true },
+    low: { type: Type.NUMBER, nullable: true },
+    swing_highs: { type: Type.ARRAY, maxItems: '6', items: { type: Type.NUMBER } },
+    swing_lows: { type: Type.ARRAY, maxItems: '6', items: { type: Type.NUMBER } },
+    supports: { type: Type.ARRAY, maxItems: '4', items: { type: Type.NUMBER } },
+    resistances: { type: Type.ARRAY, maxItems: '4', items: { type: Type.NUMBER } },
+    broken: { type: Type.ARRAY, maxItems: '4', items: { type: Type.NUMBER } },
+    extended: { type: Type.BOOLEAN, nullable: true },
+    avg_range: { type: Type.NUMBER, nullable: true },
+    recent_ranges: { type: Type.ARRAY, maxItems: '3', items: { type: Type.NUMBER } },
+    last_dir: { type: Type.STRING, format: 'enum', enum: ['BULLISH', 'BEARISH', 'DOJI'], nullable: true },
   },
 };
 
@@ -107,10 +61,51 @@ export class GeminiInvalidJsonError extends Error {
   }
 }
 
+function expandCompactEvidence(value: unknown): unknown {
+  if (!value || typeof value !== 'object') return value;
+  const response = value as { screenshots?: unknown };
+  if (!Array.isArray(response.screenshots)) return value;
+  return {
+    ...response,
+    screenshots: response.screenshots.map(chartValue => {
+      if (!chartValue || typeof chartValue !== 'object') return chartValue;
+      const chart = chartValue as Record<string, unknown>;
+      if ('timeframe' in chart || 'swing_points' in chart || 'current_price' in chart) return chartValue;
+      const highs = Array.isArray(chart.swing_highs) ? chart.swing_highs : [];
+      const lows = Array.isArray(chart.swing_lows) ? chart.swing_lows : [];
+      const supports = Array.isArray(chart.supports) ? chart.supports : [];
+      const resistances = Array.isArray(chart.resistances) ? chart.resistances : [];
+      return {
+        symbol: chart.symbol,
+        timeframe: chart.tf,
+        chart_time: chart.time,
+        current_price: chart.price,
+        current_price_source: chart.price_source,
+        visible_high: chart.high,
+        visible_low: chart.low,
+        swing_points: [
+          ...highs.map(price => ({ price, type: 'HIGH', time: null, source: 'CANDLE' })),
+          ...lows.map(price => ({ price, type: 'LOW', time: null, source: 'CANDLE' })),
+        ],
+        key_levels: [
+          ...supports.map(price => ({ price, type: 'SUPPORT', source: 'CANDLE' })),
+          ...resistances.map(price => ({ price, type: 'RESISTANCE', source: 'CANDLE' })),
+        ],
+        candles: [],
+        broken_levels: Array.isArray(chart.broken) ? chart.broken : [],
+        extended_move: chart.extended,
+        average_candle_range: chart.avg_range,
+        recent_candle_ranges: Array.isArray(chart.recent_ranges) ? chart.recent_ranges : [],
+        last_candle_direction: chart.last_dir,
+      };
+    }),
+  };
+}
+
 function parseEvidence(text: string | null | undefined): ScreenshotEvidence | null {
   if (typeof text !== 'string' || !text.trim()) return null;
   try {
-    return validateChartEvidence(JSON.parse(text));
+    return validateChartEvidence(expandCompactEvidence(JSON.parse(text)));
   } catch {
     return null;
   }

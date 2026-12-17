@@ -54,6 +54,27 @@ const validReading = {
   ],
 };
 
+const compactReading = {
+  screenshots: validReading.screenshots.map(chart => ({
+    symbol: chart.symbol,
+    tf: chart.timeframe,
+    time: chart.chart_time,
+    price: chart.current_price,
+    price_source: chart.current_price_source,
+    high: chart.visible_high,
+    low: chart.visible_low,
+    swing_highs: chart.swing_points.filter(point => point.type === 'HIGH').map(point => point.price),
+    swing_lows: chart.swing_points.filter(point => point.type === 'LOW').map(point => point.price),
+    supports: chart.key_levels.filter(level => level.type === 'SUPPORT').map(level => level.price),
+    resistances: chart.key_levels.filter(level => level.type === 'RESISTANCE').map(level => level.price),
+    broken: chart.broken_levels,
+    extended: chart.extended_move,
+    avg_range: chart.average_candle_range ?? null,
+    recent_ranges: chart.recent_candle_ranges ?? [],
+    last_dir: chart.last_candle_direction ?? null,
+  })),
+};
+
 async function withServer(register, run) {
   const app = express();
   app.use(express.json({ limit: '30mb' }));
@@ -395,7 +416,7 @@ test('Gemini retries once when JSON is incomplete and keeps original image data'
     if (calls === 1) return { text: '{"screenshots":[' };
     assert.equal(request.contents[0].parts[2].inlineData.data, png.split(',')[1]);
     assert.equal(request.contents[0].parts[3].inlineData.data, png.split(',')[1]);
-    return { text: JSON.stringify(validReading) };
+    return { text: JSON.stringify(compactReading) };
   } } };
   const checked = validateChartAnalysisRequest(validRequest);
   const evidence = await readScreenshotEvidence(ai, checked.images);
@@ -406,21 +427,27 @@ test('Gemini retries once when JSON is incomplete and keeps original image data'
 test('Gemini receives both screenshots once and is asked for evidence only', async () => {
   let calls = 0;
   let sentRequest;
-  const ai = { models: { generateContent: async request => { calls++; sentRequest = request; return { text: JSON.stringify(validReading) }; } } };
+  const ai = { models: { generateContent: async request => { calls++; sentRequest = request; return { text: JSON.stringify(compactReading) }; } } };
   const checked = validateChartAnalysisRequest(validRequest);
   const evidence = await readScreenshotEvidence(ai, checked.images);
   assert.equal(calls, 1);
   assert.equal(evidence.charts[0].instrument, 'XAUUSD');
+  assert.equal(evidence.charts[0].swingPoints.length, 4);
+  assert.equal(evidence.charts[0].swingPoints[0].time, null);
   const parts = sentRequest.contents[0].parts;
   assert.equal(parts.length, 3);
   assert.match(parts[0].text, /Do not decide BUY or SELL/);
-  assert.match(parts[0].text, /current_price_source/);
+  assert.match(parts[0].text, /price_source/);
+  assert.match(parts[0].text, /exactly two chart objects/);
   assert.match(parts[0].text, /timezone/);
   assert.equal(parts[1].inlineData.data, png.split(',')[1]);
   assert.equal(parts[2].inlineData.data, png.split(',')[1]);
   assert.equal(sentRequest.config.temperature, 0);
   assert.equal(sentRequest.config.responseMimeType, 'application/json');
-  assert.ok(sentRequest.config.responseSchema);
+  const compactSchema = sentRequest.config.responseSchema.properties.screenshots.items.properties;
+  assert.equal(compactSchema.candles, undefined);
+  assert.equal(compactSchema.swing_points, undefined);
+  assert.equal(compactSchema.swing_highs.maxItems, '6');
 });
 
 test('analysis route saves every successful NO_TRADE result and exposes private stats/outcome APIs', async () => {
