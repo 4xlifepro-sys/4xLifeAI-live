@@ -13,7 +13,6 @@ const { readScreenshotEvidence } = await import('./server/screenshot-reader.ts')
 const { decideScreenshotTrade, isLimitOrderExpired, isLimitOrderInvalidated, managementPlan, validateTradeLevels } = await import('./server/screenshot-strategy.ts');
 const { summarizeChartAnalysisLogs } = await import('./server/chart-analysis-store.ts');
 const { getMissingCTraderCredentialNames } = await import('./server/live-market-feed.ts');
-const { adaptCtraderData } = await import('./src/lib/adaptCtraderData.ts');
 
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nm9sAAAAASUVORK5CYII=';
 const validRequest = { imageBase64: png, imageBase64_2: png };
@@ -435,24 +434,21 @@ test('Chart Analyzer UI shows Strategy v0.1 and no WAIT/legacy result fields', (
   assert.match(statsSource, /Never triggered/);
 });
 
-test('missing or invalid prices are labeled unavailable without exposing provider errors', () => {
-  const providerError = 'private cTrader diagnostic text';
-  const unavailable = adaptCtraderData({ prices: [{ pair: 'EURUSD', price: null, digits: null, error: providerError }] });
-  assert.equal(unavailable.priceStatus, 'unavailable');
-  assert.equal(unavailable.pairCount, 0);
-  assert.equal(JSON.stringify(unavailable).includes(providerError), false);
+test('prices endpoint fails quietly and the UI has no price-feed dependency', async () => {
+  await withServer(async app => {
+    const { registerPriceStatusRoute } = await import('./server/price-status-route.ts');
+    registerPriceStatusRoute(app);
+  }, async baseUrl => {
+    const response = await fetch(`${baseUrl}/api/prices`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { status: 'unavailable', prices: [] });
+  });
 
-  const partial = adaptCtraderData({ prices: [
-    { pair: 'EURUSD', price: 1.08, digits: 5 },
-    { pair: 'XAUUSD', price: null, digits: null, error: providerError },
-  ] });
-  assert.equal(partial.priceStatus, 'available');
-  assert.equal(partial.pairCount, 1);
-
-  const source = readFileSync(new URL('./src/components/InstitutionalDashboard.tsx', import.meta.url), 'utf8');
-  assert.ok(source.includes('Prices {d.priceStatus}'));
-  assert.match(source, /Prices unavailable/);
-  assert.doesNotMatch(source, /Real-time broker data/);
+  const dashboard = readFileSync(new URL('./src/pages/Dashboard.tsx', import.meta.url), 'utf8');
+  const component = readFileSync(new URL('./src/components/InstitutionalDashboard.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(dashboard, /\/api\/prices|adaptCtraderData/);
+  assert.doesNotMatch(component, /Market Watchlist|Prices unavailable|d\.priceStatus|d\.watchlist/);
+  assert.doesNotMatch(component, /Real-time broker data/);
 });
 
 test('server registers the one authenticated screenshot-only analyzer route', () => {

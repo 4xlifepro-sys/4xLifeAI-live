@@ -3,11 +3,9 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Logo } from './Logo';
 
 const messages = [
-  "Connecting to live market feed...",
-  "Syncing scanner state...",
-  "Authenticating secure session...",
-  "Loading dashboard...",
-  "Aligning 4H bias..."
+  "Preparing chart analysis...",
+  "Checking your session...",
+  "Loading your workspace...",
 ];
 
 export default function LoadingScreen() {
