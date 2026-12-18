@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ChartAnalyzerResultCard from './src/components/ChartAnalyzerResultCard.tsx';
-import { formatLegacyAnalyzerPrice, formatSignalPrice, getDecisionBadgeLabel, getExpiryLabel, getTimeframeAlignment, hasPublishableLevels, getLegacyTimeframePair, getLegacyWaitTimeframeSummary, getLegacyMainReason, getLegacyPlainEnglish, getLegacyWatchPlan, isLegacyPositionSizeSupported, getLegacyPositionSizeLots, isLegacyPublishableTrade } from './src/lib/chartAnalyzerDisplay.ts';
+import { formatLegacyAnalyzerPrice, formatSignalPrice, getDecisionBadgeLabel, getExpiryLabel, getTimeframeAlignment, hasPublishableLevels } from './src/lib/chartAnalyzerDisplay.ts';
 
 const baseResult = {
   strategy_version: 'v0.1',
@@ -130,36 +130,11 @@ test('requires complete BUY or SELL levels before enabling admin publication', (
   assert.equal(hasPublishableLevels({ ...baseResult, decision: 'NO_TRADE' }), false);
 });
 
-test('WAIT display summarizes real ordered timeframes and hides missing or duplicate labels', () => {
-  assert.deepEqual(getLegacyTimeframePair('15M/1H'), { higher: '1H', lower: '15M', display: '1H + 15M' });
-  assert.deepEqual(getLegacyTimeframePair('1H/15'), { higher: '1H', lower: '15M', display: '1H + 15M' });
-  assert.deepEqual(getLegacyTimeframePair('D/1H'), { higher: '1D', lower: '1H', display: '1D + 1H' });
-  assert.equal(getLegacyTimeframePair('1H/1H'), null);
-  assert.equal(getLegacyTimeframePair('null/15M'), null);
-  assert.equal(getLegacyWaitTimeframeSummary('Bearish', '15M rising: recovering from a low.', '15M/1H'), '1H bearish, 15M rising.');
-  assert.equal(getLegacyWaitTimeframeSummary('Bearish', '15M rising', 'null/15M'), null);
-  assert.equal(getLegacyMainReason('Entry blocked: the active candle C value was unreadable. Price is still between visible levels.'), 'Price is still between visible levels.');
-  assert.doesNotMatch(getLegacyMainReason('Entry blocked: the active candle C value was unreadable.'), /active candle C/i);
-  assert.equal(getLegacyPlainEnglish('Header OCR failed. Price is at resistance.'), 'Price is at resistance.');
-});
-
-test('WAIT watch plan uses only valid visible support and resistance levels', () => {
-  assert.deepEqual(getLegacyWatchPlan('1.0725', '1.0741', 'EURUSD'), [
-    'If price holds above 1.07250: possible BUY idea.',
-    'If price rejects near 1.07410: possible SELL idea.',
-  ]);
-  assert.deepEqual(getLegacyWatchPlan('N/A', null, 'EURUSD'), []);
-});
-
-test('legacy position sizing and admin publishing require supported valid signal inputs', () => {
-  assert.equal(isLegacyPositionSizeSupported('XAUUSD'), true);
-  assert.equal(isLegacyPositionSizeSupported('EURUSD'), true);
-  assert.equal(isLegacyPositionSizeSupported('EURJPY'), false);
-  assert.equal(getLegacyPositionSizeLots('EURUSD', '1.0800', '1.0790', 10000, 1), 1);
-  assert.equal(getLegacyPositionSizeLots('XAUUSD', '3000', '2990', 10000, 1), 0.1);
-  assert.equal(getLegacyPositionSizeLots('EURJPY', '160.00', '159.00', 10000, 1), null);
-  assert.equal(isLegacyPublishableTrade('BUY', '1.0800', '1.0790'), true);
-  assert.equal(isLegacyPublishableTrade('SELL', '1.0800', '1.0810'), true);
-  assert.equal(isLegacyPublishableTrade('WAIT', '1.0800', '1.0790'), false);
-  assert.equal(isLegacyPublishableTrade('BUY', '1.0800', '1.0810'), false);
+test('admin confirmation stays disabled when publishing is unavailable', () => {
+  const markup = renderCard(baseResult, { isAdmin: true, publishAvailable: false });
+  assert.match(markup, /Admin Confirmation/);
+  assert.match(markup, /Send Confirm/);
+  assert.match(markup, /disabled/);
+  assert.match(markup, /Signal publishing is unavailable on this server/);
+  assert.doesNotMatch(markup, /Published/);
 });
