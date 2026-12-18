@@ -606,21 +606,25 @@ test('statistics stay non-promotional until 50 completed R outcomes', () => {
   assert.equal('public_claims_allowed' in summary, false);
 });
 
-test('Chart Analyzer renders the legacy signal card with Strategy v0.1 data and no WAIT fallback', () => {
+test('legacy Chart Analyzer page uses the restored route while Strategy v0.1 stays separate', () => {
   const source = readFileSync(new URL('./src/pages/ChartAnalyzer.tsx', import.meta.url), 'utf8');
+  const betaSource = readFileSync(new URL('./src/pages/ChartAnalyzerBeta.tsx', import.meta.url), 'utf8');
   const resultCard = readFileSync(new URL('./src/components/ChartAnalyzerResultCard.tsx', import.meta.url), 'utf8');
-  assert.match(source, /strategy_version/);
-  assert.match(source, /1H context screenshot/);
-  assert.match(source, /15M entry screenshot/);
-  assert.match(source, /NO_TRADE/);
+  assert.match(source, /\/api\/chart-analyzer/);
+  assert.match(source, /Authorization: `Bearer/);
+  assert.match(source, /Chart 1 — Main screenshot \(timeframe read from chart\)/);
+  assert.match(source, /Chart 2 — Additional screenshot \(timeframe read from chart\)/);
+  assert.match(source, /trade: string/);
+  assert.match(source, /formatLegacyAnalyzerPrice/);
+  assert.match(source, /Educational analysis from screenshots only\. Not financial advice\. Trading carries risk of loss\./);
+  assert.doesNotMatch(source, /Live Market: CONNECTED|institutional-grade|Real-time|live data|\/api\/prices/);
+  assert.match(betaSource, /\/api\/chart-analyzer-beta/);
   assert.match(resultCard, /what_would_make_this_a_trade/);
   assert.match(resultCard, /Analysis Reasoning/);
   assert.match(resultCard, /Important Warnings/);
   assert.match(resultCard, /<details/);
-  assert.match(source, /Screenshot taken just now/);
-  assert.match(source, /Strategy v0\.1 log/);
-  assert.doesNotMatch(source, /\bWAIT\b|timeframe_alignment|direction: 'BUY'|result\.direction|result\.(?:news|calendar)|trend_bias/);
   const statsSource = readFileSync(new URL('./src/pages/ChartAnalysisStats.tsx', import.meta.url), 'utf8');
+  assert.match(statsSource, /\/api\/chart-analyzer-beta\/logs/);
   assert.match(statsSource, /Win rate/);
   assert.match(statsSource, /Never triggered/);
 });
@@ -671,8 +675,9 @@ test('apex and HTTP requests redirect to canonical HTTPS www while canonical req
     assert.equal(await canonical.text(), 'analyzer');
   });
 });
-test('server registers the one authenticated screenshot-only analyzer route', () => {
+test('server registers both authenticated analyzer APIs on separate routes', () => {
   const source = readFileSync(new URL('./server.ts', import.meta.url), 'utf8');
-  assert.match(source, /registerChartAnalysisRoute\(app, requireAuth, ai\)/);
+  assert.match(source, /registerLegacyChartAnalyzerRoute\(app, requireAuth, ai\)/);
+  assert.match(source, /registerChartAnalysisRoute\(app, requireAdmin, ai, undefined, '\/api\/chart-analyzer-beta'\)/);
   assert.doesNotMatch(source, /chartAnalyzerPrompt|readVisibleChartHeaderData|ff_calendar_thisweek\.json|publishManualSignal|publishBuiltSignal|extractCopilotSignal/);
 });

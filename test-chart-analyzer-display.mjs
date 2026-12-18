@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ChartAnalyzerResultCard from './src/components/ChartAnalyzerResultCard.tsx';
-import { formatSignalPrice, getDecisionBadgeLabel, getExpiryLabel, getTimeframeAlignment, hasPublishableLevels } from './src/lib/chartAnalyzerDisplay.ts';
+import { formatLegacyAnalyzerPrice, formatSignalPrice, getDecisionBadgeLabel, getExpiryLabel, getTimeframeAlignment, hasPublishableLevels } from './src/lib/chartAnalyzerDisplay.ts';
 
 const baseResult = {
   strategy_version: 'v0.1',
@@ -60,6 +60,9 @@ test('formats forex, JPY and gold prices at instrument precision', () => {
   assert.equal(formatSignalPrice('EURUSD', 1.1291600000000002), '1.12916');
   assert.equal(formatSignalPrice('GBPJPY', 198.123456), '198.123');
   assert.equal(formatSignalPrice('XAUUSD', 3021.2), '3021.20');
+  assert.equal(formatLegacyAnalyzerPrice('1.1291600000000002', 'EUR/USD'), '1.12916');
+  assert.equal(formatLegacyAnalyzerPrice('3021.2', 'Gold'), '3021.20');
+  assert.equal(formatLegacyAnalyzerPrice('N/A', 'XAUUSD'), 'Price unavailable');
 });
 
 test('shows the legacy signal tiles with the real returned R:R and hides absent TP3', () => {

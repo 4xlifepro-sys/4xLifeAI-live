@@ -57,7 +57,7 @@ export default function ChartAnalysisStats() {
       if (!supabase) throw new Error('Sign-in is not configured.');
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.access_token) throw new Error('Please sign in again.');
-      const response = await fetch('/api/chart-analyzer/logs', { headers: { Authorization: `Bearer ${session.access_token}` } });
+      const response = await fetch('/api/chart-analyzer-beta/logs', { headers: { Authorization: `Bearer ${session.access_token}` } });
       const payload = await response.json().catch(() => null);
       if (!response.ok) throw new Error(payload?.error || 'Analysis history is unavailable.');
       setLogs(Array.isArray(payload?.logs) ? payload.logs : []);
@@ -80,7 +80,7 @@ export default function ChartAnalysisStats() {
       if (!session?.access_token) throw new Error('Please sign in again.');
       const filled = outcome !== 'EXPIRED' && outcome !== 'NEVER_TRIGGERED';
       const tp1Hit = outcome === 'TP1_HIT' || outcome === 'TP2_HIT' || (outcome === 'SL_HIT' && log.tp1_hit);
-      const response = await fetch(`/api/chart-analyzer/logs/${encodeURIComponent(log.id)}/outcome`, {
+      const response = await fetch(`/api/chart-analyzer-beta/logs/${encodeURIComponent(log.id)}/outcome`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
         body: JSON.stringify({ outcome, filled, tp1_hit: tp1Hit }),
@@ -100,7 +100,7 @@ export default function ChartAnalysisStats() {
       <main className="mx-auto max-w-6xl space-y-6">
         <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <Link to="/chart-analyzer" className="inline-flex items-center gap-2 text-sm font-semibold text-cyan-300 hover:text-cyan-200"><ArrowLeft className="h-4 w-4" /> Chart Analyzer</Link>
+            <Link to="/chart-analyzer-beta" className="inline-flex items-center gap-2 text-sm font-semibold text-cyan-300 hover:text-cyan-200"><ArrowLeft className="h-4 w-4" /> Chart Analyzer</Link>
             <h1 className="mt-3 text-3xl font-black">Strategy v0.1 log</h1>
             <p className="mt-1 text-sm text-slate-400">Private to your account. Outcomes are user-reported, not independently verified.</p>
           </div>

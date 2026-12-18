@@ -21,6 +21,7 @@ import Trades from './pages/Trades';
 import Plans from './pages/Plans';
 import AICoach from './pages/AICoach';
 import ChartAnalyzer from './pages/ChartAnalyzer';
+import ChartAnalyzerBeta from './pages/ChartAnalyzerBeta';
 import ChartAnalysisStats from './pages/ChartAnalysisStats';
 import Support from './pages/Support';
 import License from './pages/License';
@@ -109,6 +110,7 @@ function GlobalLayout() {
     { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { path: '/today-signals', label: "TODAY'S SIGNALS", icon: Activity },
     { path: '/chart-analyzer', label: 'Chart Analyzer', icon: Scan },
+    ...(isAdmin ? [{ path: '/chart-analyzer-beta', label: 'Analyzer Beta', icon: Scan }] : []),
     { path: '/calculators', label: 'Calculators', icon: Calculator },
     { path: '/plans', label: 'Plans', icon: Sparkles },
     { path: '/ai-coach', label: 'AI Coach', icon: Cpu },
@@ -126,6 +128,7 @@ function GlobalLayout() {
     { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { path: '/today-signals', label: "Today's Signals", icon: Activity },
     { path: '/chart-analyzer', label: 'Chart Analyzer', icon: Scan },
+    ...(isAdmin ? [{ path: '/chart-analyzer-beta', label: 'Analyzer Beta', icon: Scan }] : []),
     { path: '/calculators', label: 'Calculators', icon: Calculator },
     { path: '/plans', label: 'Plans', icon: Sparkles },
     { path: '/ai-coach', label: 'AI Coach', icon: Cpu },
@@ -408,7 +411,8 @@ function GlobalLayout() {
           <Route path="/validation" element={<ProtectedRoute><ValidationAnalytics /></ProtectedRoute>} />
           <Route path="/ai-coach" element={<ProtectedRoute><AICoach /></ProtectedRoute>} />
           <Route path="/chart-analyzer" element={<ProtectedRoute><ChartAnalyzer /></ProtectedRoute>} />
-          <Route path="/chart-analyzer/stats" element={<ProtectedRoute><ChartAnalysisStats /></ProtectedRoute>} />
+          <Route path="/chart-analyzer-beta" element={<AdminRoute><ChartAnalyzerBeta /></AdminRoute>} />
+          <Route path="/chart-analyzer-beta/stats" element={<AdminRoute><ChartAnalysisStats /></AdminRoute>} />
           <Route path="/calculators" element={<ProtectedRoute><Calculators /></ProtectedRoute>} />
           <Route path="/signals" element={<ProtectedRoute><Signals /></ProtectedRoute>} />
         </Routes>

@@ -2,6 +2,8 @@ import 'dotenv/config';
 import express from "express";
 import { listDrafts, saveDraft, deleteDraft, listAdminSignals } from './server/signal-draft-store.js';
 import { registerChartAnalysisRoute } from './server/chart-analysis-route.js';
+import { registerLegacyChartAnalyzerRoute } from './server/legacy-chart-analyzer-route.js';
+import { registerLegacyManualSignalRoute } from './server/legacy-manual-signal-route.js';
 import { registerCanonicalHostRedirect } from './server/canonical-host-redirect.js';
 import { registerPriceStatusRoute } from './server/price-status-route.js';
 import path from "path";
@@ -893,7 +895,9 @@ async function startServer() {
     next();
   };
 
-  registerChartAnalysisRoute(app, requireAuth, ai);
+  registerLegacyChartAnalyzerRoute(app, requireAuth, ai);
+  registerLegacyManualSignalRoute(app, requireAdmin);
+  registerChartAnalysisRoute(app, requireAdmin, ai, undefined, '/api/chart-analyzer-beta');
 
   app.post("/api/payments", requireAuth, async (req, res) => {
     if (!supabase) return res.status(500).json({ error: "4x System Error" });

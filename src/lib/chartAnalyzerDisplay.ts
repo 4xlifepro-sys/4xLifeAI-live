@@ -10,6 +10,17 @@ export function formatSignalPrice(symbol: string | null, value: number | null | 
   return Number(value.toPrecision(8)).toLocaleString('en-US', { maximumFractionDigits: 8 });
 }
 
+export function formatLegacyAnalyzerPrice(value: unknown, symbol: string): string {
+  if (typeof value !== 'number' && typeof value !== 'string') return 'Price unavailable';
+  const raw = String(value).trim();
+  if (!/^\d+(?:\.\d+)?$/.test(raw)) return 'Price unavailable';
+  const price = Number(raw);
+  if (!Number.isFinite(price) || price <= 0) return 'Price unavailable';
+  const normalized = String(symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const canonical = ['GOLD', 'GOLDUSD', 'XAU', 'XAUUSDM'].includes(normalized) ? 'XAUUSD' : normalized;
+  return formatSignalPrice(canonical, price) || 'Price unavailable';
+}
+
 export function getOrderLabel(orderType: AnalyzerOrderType): string | null {
   if (orderType === 'market') return 'Market';
   if (orderType === 'buy_limit') return 'Buy limit';

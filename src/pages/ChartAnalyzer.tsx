@@ -1,80 +1,83 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Upload, Scan, AlertTriangle, RotateCcw, Zap, Shield, Sparkles, Copy, Check } from 'lucide-react';
+import { Upload, Scan, TrendingUp, TrendingDown, Minus, AlertTriangle, RotateCcw, Zap, Shield, Sparkles } from 'lucide-react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import { formatSignalPrice, getOrderLabel } from '../lib/chartAnalyzerDisplay';
+import { formatLegacyAnalyzerPrice } from '../lib/chartAnalyzerDisplay';
 import { useAuth } from '../context/AuthContext';
-import ChartAnalyzerResultCard from '../components/ChartAnalyzerResultCard';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-type TradeTarget = {
-  price: number;
-  label: 'TP1' | 'TP2' | 'TP3';
-  risk_reward: number;
-  distance: number;
-  distance_unit: string;
-};
+function formatAnalyzerPrice(value: string | number | null | undefined, instrument: string): string {
+  return formatLegacyAnalyzerPrice(value, instrument);
+}
+
+function createTimeframeHeaderCrop(dataUrl: string): Promise<string> {
+  return new Promise((resolve) => {
+    const image = new Image();
+    image.onload = () => {
+      const cropWidth = Math.max(1, Math.ceil(image.naturalWidth * 0.55));
+      const cropHeight = Math.max(1, Math.ceil(image.naturalHeight * 0.12));
+      const canvas = document.createElement('canvas');
+      canvas.width = cropWidth * 4;
+      canvas.height = cropHeight * 4;
+      const context = canvas.getContext('2d');
+      if (!context) {
+        resolve(dataUrl);
+        return;
+      }
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = 'high';
+      context.drawImage(image, 0, 0, cropWidth, cropHeight, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/png'));
+    };
+    image.onerror = () => resolve(dataUrl);
+    image.src = dataUrl;
+  });
+}
 
 interface AnalysisResult {
-  strategy_version: string;
-  symbol: string | null;
-  bias_1h: 'bullish' | 'bearish' | 'range' | 'unclear';
-  structure_15m: string;
-  decision: 'BUY' | 'SELL' | 'NO_TRADE';
-  order_type: 'market' | 'buy_limit' | 'sell_limit' | null;
-  entry: number | null;
-  stop_loss: number | null;
-  stop_distance: number | null;
-  distance_unit: string | null;
-  take_profits: TradeTarget[];
-  expiry_candles: number | null;
-  invalidation: string | null;
-  rationale: string[];
-  confidence: 'low' | 'medium' | 'high' | null;
-  confidence_score?: number | null;
-  warnings: string[];
-  screenshot_time: string | null;
-  generated_at: string;
-  management_style: 'A' | 'B' | 'C' | 'D';
-  current_price: number | null;
-  support_resistance: { support: number | null; resistance: number | null; support_source: string | null; resistance_source: string | null };
-  what_would_make_this_a_trade: string;
-  reason: string;
+  instrument: string;
+  timeframe: string;
+  trend: string;
+  marketStructure: string;
+  support: string;
+  resistance: string;
+  trade: string;
+  status?: string;
+  entryType?: string;
+  entry: string;
+  screenshotMarketPrice?: string;
+  stopLoss: string;
+  tp1: string;
+  tp2: string;
+  tp3: string;
+  riskReward: string;
+  confidence: number;
+  reasoning: string;
+  warnings: string;
+  newsHasEvent?: boolean;
+  newsStatus?: 'HIGH_IMPACT' | 'HIGH_IMPACT_UNASSESSED' | 'NO_HIGH_IMPACT' | 'UNAVAILABLE';
+  newsEvent?: string;
+  newsPrediction?: string;
+  newsProbability?: number;
+  newsReason?: string;
+  newsBigMove?: boolean;
+  tfStatus?: string;
+  tfNote?: string;
 }
-
-function isNullablePrice(value: unknown): boolean {
-  return value === null || (typeof value === 'number' && Number.isFinite(value) && value > 0);
-}
-
-function isAnalysisResult(value: unknown): value is AnalysisResult {
-  if (!value || typeof value !== 'object') return false;
-  const analysis = value as Partial<AnalysisResult>;
-  if (analysis.strategy_version !== 'v0.1' || !['BUY', 'SELL', 'NO_TRADE'].includes(analysis.decision || '')) return false;
-  if (analysis.symbol !== null && typeof analysis.symbol !== 'string') return false;
-  if (typeof analysis.reason !== 'string' || !analysis.reason.trim() || !Array.isArray(analysis.rationale) || !Array.isArray(analysis.warnings)) return false;
-  if (!['bullish', 'bearish', 'range', 'unclear'].includes(analysis.bias_1h || '') || typeof analysis.structure_15m !== 'string') return false;
-  if (!analysis.support_resistance || !isNullablePrice(analysis.support_resistance.support) || !isNullablePrice(analysis.support_resistance.resistance) || typeof analysis.what_would_make_this_a_trade !== 'string') return false;
-  if (!['A', 'B', 'C', 'D'].includes(analysis.management_style || '')) return false;
-  if (!Number.isFinite(Date.parse(analysis.generated_at || '')) || !Array.isArray(analysis.take_profits)) return false;
-  if (analysis.decision === 'NO_TRADE') return analysis.entry === null && analysis.stop_loss === null && analysis.take_profits.length === 0;
-  if (!['market', 'buy_limit', 'sell_limit'].includes(analysis.order_type || '')) return false;
-  if (!isNullablePrice(analysis.entry) || !isNullablePrice(analysis.stop_loss) || !isNullablePrice(analysis.current_price)) return false;
-  if (analysis.entry === null || analysis.stop_loss === null || !analysis.symbol || !analysis.invalidation || !analysis.distance_unit) return false;
-  if (analysis.take_profits.length < 1 || analysis.take_profits.length > 3) return false;
-  return analysis.take_profits.every((target, index) => target.label === `TP${index + 1}` && Number.isFinite(target.price) && target.price > 0 && Number.isFinite(target.risk_reward) && target.risk_reward > 0 && Number.isFinite(target.distance) && typeof target.distance_unit === 'string');
-}
-
 
 const ANALYSIS_STEPS = [
-  'Sending both screenshots together...',
-  'Reading visible labels and prices...',
-  'Checking that the evidence is clear...',
-  'Returning the server-validated result...',
+  'Scanning chart for patterns...',
+  'Analyzing price action & structure...',
+  'Identifying support & resistance zones...',
+  'Evaluating momentum indicators...',
+  'Calculating optimal risk levels...',
+  'Generating professional trade setup...',
+  'Finalizing screenshot-based analysis...'
 ];
 
 export default function ChartAnalyzer() {
@@ -85,16 +88,15 @@ export default function ChartAnalyzer() {
   const [selectedFileName2, setSelectedFileName2] = useState<string>('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisStep, setAnalysisStep] = useState(0);
-  const [result, setResult] = useState<(AnalysisResult & { log_id: string | null }) | null>(null);
+  const [result, setResult] = useState<AnalysisResult | null>(null);
   const [error, setError] = useState<string>('');
   const [usage, setUsage] = useState(0);
   const [isPro, setIsPro] = useState(false);
+  const [copiedValue, setCopiedValue] = useState<string | null>(null);
+  const [showNewsDetail, setShowNewsDetail] = useState(false);
+  const [isPublishing, setIsPublishing] = useState(false);
+  const [publishMessage, setPublishMessage] = useState('');
   const [limits, setLimits] = useState({ freeDaily: 4, proDaily: 30 });
-  const [accountBalance, setAccountBalance] = useState('');
-  const [riskPercent, setRiskPercent] = useState('1');
-  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
-  const [screenshotTakenJustNow, setScreenshotTakenJustNow] = useState(true);
-  const [analysisContextOnly, setAnalysisContextOnly] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fileInput2Ref = useRef<HTMLInputElement>(null);
   const resultRef = useRef<HTMLDivElement>(null);
@@ -169,7 +171,7 @@ export default function ChartAnalyzer() {
   };
 
   const processFile = (file: File) => {
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) { setError('Please upload a PNG, JPG, or WebP chart image'); return; }
+    if (!file.type.startsWith('image/')) { setError('Please upload an image file (PNG, JPG, JPEG)'); return; }
     if (file.size > 10 * 1024 * 1024) { setError('Image must be under 10MB'); return; }
     setError(''); setResult(null); setSelectedFileName(file.name);
     const reader = new FileReader();
@@ -181,7 +183,7 @@ export default function ChartAnalyzer() {
   const handleDragOver = (e: React.DragEvent) => { e.preventDefault(); };
 
   const processFile2 = (file: File) => {
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) { setError('Chart 2: please upload a PNG, JPG, or WebP chart image'); return; }
+    if (!file.type.startsWith('image/')) { setError('Chart 2: please upload an image file (PNG, JPG, JPEG)'); return; }
     if (file.size > 10 * 1024 * 1024) { setError('Chart 2: image must be under 10MB'); return; }
     setError(''); setResult(null); setSelectedFileName2(file.name);
     const reader = new FileReader();
@@ -192,82 +194,125 @@ export default function ChartAnalyzer() {
   const handleDrop2 = (e: React.DragEvent) => { e.preventDefault(); const file = e.dataTransfer.files?.[0]; if (file) processFile2(file); };
 
   const handleAnalyze = async () => {
-    if (!selectedImage || !selectedImage2) {
-      setError('Please upload exactly two chart screenshots before analysis.');
-      return;
-    }
+    if (!selectedImage) return;
     if (isPro) {
       if (usage >= limits.proDaily) { setError(`Daily Pro limit reached (${limits.proDaily}/${limits.proDaily}). Reset at UTC 00:00.`); return; }
     } else {
       if (usage >= limits.freeDaily) { setError(`Daily free limit reached (${limits.freeDaily}/${limits.freeDaily}). Upgrade to Pro for ${limits.proDaily} daily analyses!`); return; }
     }
-    setAnalysisContextOnly(!screenshotTakenJustNow);
-    setIsAnalyzing(true); setAnalysisStep(0); setResult(null); setError('');
+    setIsAnalyzing(true); setAnalysisStep(0); setResult(null); setError(''); setShowNewsDetail(false);
     try {
-      const requestBody = JSON.stringify({ imageBase64: selectedImage, imageBase64_2: selectedImage2, screenshotTakenJustNow });
-      if (!supabase) {
-        setError('Sign-in is not configured. Please contact support.');
-        return;
-      }
+      const timeframeImageBase64 = await createTimeframeHeaderCrop(selectedImage);
+      const timeframeImageBase64_2 = selectedImage2 ? await createTimeframeHeaderCrop(selectedImage2) : undefined;
+      const requestBody = JSON.stringify({
+        imageBase64: selectedImage,
+        imageBase64_2: selectedImage2 || undefined,
+        timeframeImageBase64,
+        timeframeImageBase64_2,
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      });
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.access_token) {
-        setError('Please sign in again to analyze a chart.');
+        setError('Please sign in again to analyze charts.');
         return;
       }
-      const response = await fetch('/api/chart-analyzer', {
+      const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` };
+      let res = await fetch('/api/chart-analyzer', { method: 'POST', headers, body: requestBody });
+      
+      if (res.status === 503) {
+        setAnalysisStep(analysisStep);
+        await new Promise(r => setTimeout(r, 3000));
+        res = await fetch('/api/chart-analyzer', { method: 'POST', headers, body: requestBody });
+      }
+      
+      const data = await res.json();
+      if (data.success) {
+        setResult(data.analysis);
+        const newUsage = usage + 1; 
+        setUsage(newUsage);
+        
+        const { data: { user } } = await supabase.auth.getUser();
+        if (user?.email) {
+          localStorage.setItem(`4xlifeai_usage_${user.email}`, newUsage.toString());
+        }
+        
+        setTimeout(() => { resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 300);
+      } else {
+        const errMsg = data.error || '';
+        if (errMsg.includes('high demand') || errMsg.includes('UNAVAILABLE') || errMsg.includes('429')) {
+          setError('The AI is temporarily busy. Please wait 30 seconds and try again.');
+        } else {
+          setError(errMsg || 'Failed to analyze chart. Please try again.');
+        }
+      }
+    } catch (e: any) { setError('Network error. Please check your connection and try again.'); }
+    finally { setIsAnalyzing(false); }
+  };
+
+  const handleReset = () => { setSelectedImage(null); setSelectedFileName(''); setSelectedImage2(null); setSelectedFileName2(''); setResult(null); setError(''); setAnalysisStep(0); if (fileInputRef.current) fileInputRef.current.value = ''; if (fileInput2Ref.current) fileInput2Ref.current.value = ''; };
+
+  const handleSendConfirm = async () => {
+    if (!result || !isAdmin || isPublishing) return;
+    setIsPublishing(true);
+    setPublishMessage('');
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const rawPair = String(result.instrument || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const normalizedPair = ({ XAUUSDM: 'XAUUSD', GOLD: 'XAUUSD', GOLDUSD: 'XAUUSD', XAU: 'XAUUSD' } as Record<string, string>)[rawPair] || rawPair;
+      const response = await fetch('/api/admin/manual-signal/send', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
-        body: requestBody,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(session?.access_token ? { 'Authorization': `Bearer ${session.access_token}` } : {}),
+        },
+        body: JSON.stringify({ pair: normalizedPair, analysis: { ...result, instrument: normalizedPair } }),
       });
-      if (response.status === 401) {
-        setError('Please sign in again to analyze a chart.');
-        return;
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.error || 'Could not publish signal');
+      if (data.signal) {
+        setResult(current => current ? {
+          ...current,
+          entry: String(data.signal.entry_price),
+          screenshotMarketPrice: String(data.signal.entry_price),
+          stopLoss: String(data.signal.sl),
+          tp1: String(data.signal.tp1),
+          tp2: String(data.signal.tp2),
+          tp3: String(data.signal.tp3),
+          riskReward: '1:3',
+        } : current);
       }
-      const data = await response.json().catch(() => null);
-      if (!response.ok || !data?.success || (data.log_id !== null && typeof data.log_id !== 'string') || !isAnalysisResult(data.analysis)) {
-        setError(data?.error || 'Chart analysis returned an incomplete result. Nothing was saved or charged. Please try again later.');
-        return;
-      }
-      setResult({ ...data.analysis, log_id: data.log_id });
-      setTimeout(() => { resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 300);
-    } catch {
-      setError('Chart analysis is temporarily unavailable. No analysis was saved or charged. Check your connection and try again.');
+      setPublishMessage('Published to Today Signals, All Signals, and Engine Signal.');
+    } catch (e: any) {
+      setPublishMessage(e.message || 'Could not publish signal');
     } finally {
-      setIsAnalyzing(false);
+      setIsPublishing(false);
     }
   };
 
-  const handleReset = () => { setSelectedImage(null); setSelectedFileName(''); setSelectedImage2(null); setSelectedFileName2(''); setResult(null); setError(''); setAnalysisStep(0); setCopyStatus('idle'); setScreenshotTakenJustNow(true); setAnalysisContextOnly(false); if (fileInputRef.current) fileInputRef.current.value = ''; if (fileInput2Ref.current) fileInput2Ref.current.value = ''; };
-
-  const enteredRiskPercent = Number(riskPercent);
-  const riskBudget = Number(accountBalance) > 0 && enteredRiskPercent > 0 && enteredRiskPercent <= 100 ? Number(accountBalance) * enteredRiskPercent / 100 : Number.NaN;
-  const rawStopGap = result?.entry !== null && result?.entry !== undefined && result?.stop_loss !== null && result?.stop_loss !== undefined ? Math.abs(result.entry - result.stop_loss) : 0;
-  const estimatedLots = result?.symbol === 'XAUUSD' && rawStopGap > 0 && riskBudget > 0
-    ? riskBudget / (rawStopGap * 100)
-    : result?.symbol && ['EURUSD', 'GBPUSD', 'AUDUSD', 'NZDUSD'].includes(result.symbol) && rawStopGap > 0 && riskBudget > 0
-      ? riskBudget / (rawStopGap * 10_000 * 10)
-      : null;
-  const positionSizeSupported = result?.symbol === 'XAUUSD' || Boolean(result?.symbol && ['EURUSD', 'GBPUSD', 'AUDUSD', 'NZDUSD'].includes(result.symbol));
-
-  const handleCopySignal = async () => {
-    if (!result || result.decision === 'NO_TRADE') return;
-    const text = [
-      `${result.symbol} · ${result.decision} · 1H bias + 15M entry`,
-      `Order: ${getOrderLabel(result.order_type)}`,
-      `Entry: ${formatSignalPrice(result.symbol, result.entry)}`,
-      `Stop Loss: ${formatSignalPrice(result.symbol, result.stop_loss)}`,
-      ...result.take_profits.map(target => `${target.label}: ${formatSignalPrice(result.symbol, target.price)} (${target.risk_reward.toFixed(2)}R)`),
-      `Confidence: ${result.confidence}`,
-      `Invalidation: ${result.invalidation}`,
-      `Idea timestamp: ${new Date(result.generated_at).toLocaleString()}`,
-      'Educational analysis from screenshots only. No live price, news or volume checked. Not financial advice. Trading carries risk of loss.',
-    ].join('\\n');
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopyStatus('copied');
-    } catch {
-      setCopyStatus('failed');
+  const getTradeBadge = (trade: string) => {
+    switch (trade.toUpperCase()) {
+      case 'BUY': return { label: 'BUY', bg: 'bg-emerald-500/20', text: 'text-emerald-400', border: 'border-emerald-500/30', icon: TrendingUp };
+      case 'SELL': return { label: 'SELL', bg: 'bg-red-500/20', text: 'text-red-400', border: 'border-red-500/30', icon: TrendingDown };
+      default: return { label: 'WAIT', bg: 'bg-blue-500/20', text: 'text-blue-300', border: 'border-blue-500/30', icon: Minus };
     }
+  };
+
+  const getTrendColor = (trend: string) => {
+    const upper = trend.toUpperCase();
+    if (upper.includes('BULL')) return 'text-emerald-400';
+    if (upper.includes('BEAR')) return 'text-red-400';
+    return 'text-blue-400';
+  };
+
+  const getConfidenceColor = (c: number) => c >= 85 ? 'text-emerald-400' : c >= 70 ? 'text-cyan-400' : c >= 50 ? 'text-blue-400' : 'text-red-400';
+  const getConfidenceBg = (c: number) => c >= 85 ? 'bg-emerald-500' : c >= 70 ? 'bg-cyan-500' : c >= 50 ? 'bg-blue-500' : 'bg-red-500';
+  const getConfidenceLabel = (c: number) => c >= 95 ? 'Exceptional' : c >= 85 ? 'Very Strong' : c >= 70 ? 'Strong' : c >= 50 ? 'Moderate' : 'Weak';
+
+  const copyToClipboard = (text: string) => {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopiedValue(text);
+      setTimeout(() => setCopiedValue(null), 2000);
+    });
   };
 
   return (
@@ -279,17 +324,17 @@ export default function ChartAnalyzer() {
       </div>
 
       {/* Header */}
-      <div className="relative bg-gradient-to-b from-slate-800/80 to-slate-900/40 border-b border-cyan-500/20 backdrop-blur-md py-6 sm:py-8 px-4">
+      <div className="relative bg-gradient-to-b from-slate-800/80 to-slate-900/40 border-b border-cyan-500/20 backdrop-blur-md py-8 px-4 sticky top-0 z-40">
         <div className="max-w-6xl mx-auto">
-          <div className="flex items-start sm:items-center gap-3 sm:gap-4 mb-3">
-            <div className="w-12 h-12 sm:w-14 sm:h-14 shrink-0 bg-gradient-to-br from-cyan-400/30 to-blue-500/30 border border-cyan-400/50 rounded-2xl flex items-center justify-center shadow-[0_0_30px_rgba(34,211,238,0.3)]">
-              <Sparkles className="w-6 h-6 sm:w-7 sm:h-7 text-cyan-400" />
+          <div className="flex items-center gap-4 mb-3">
+            <div className="w-14 h-14 bg-gradient-to-br from-cyan-400/30 to-blue-500/30 border border-cyan-400/50 rounded-2xl flex items-center justify-center shadow-[0_0_30px_rgba(34,211,238,0.3)]">
+              <Sparkles className="w-7 h-7 text-cyan-400" />
             </div>
-            <div className="min-w-0">
-              <h1 className="text-2xl sm:text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-400">
-                Screenshot Chart Analyzer
+            <div>
+              <h1 className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-400">
+                Professional Chart Scanner
               </h1>
-              <p className="text-sm text-slate-400 mt-0.5">Screenshot-only analysis with visible evidence checks. Unclear evidence returns NO TRADE.</p>
+              <p className="text-sm text-slate-400 mt-0.5">AI chart analysis from your screenshots</p>
             </div>
           </div>
           <div className="flex items-center gap-4 text-xs mt-4 flex-wrap">
@@ -306,34 +351,29 @@ export default function ChartAnalyzer() {
                 </Link>
               </>
             )}
-            <Link to="/chart-analyzer/stats" className="text-cyan-300 hover:text-cyan-200 font-semibold transition-colors">Strategy v0.1 log</Link>
           </div>
         </div>
       </div>
 
       {/* Main Content */}
-      <div className="relative max-w-6xl mx-auto px-4 py-6 sm:py-8 space-y-6 sm:space-y-8">
-        <div role="status" className="rounded-2xl border border-cyan-400/30 bg-cyan-500/10 p-5 text-cyan-100 shadow-lg">
-          <p className="text-sm font-black uppercase tracking-widest">Screenshot-only trade idea</p>
-          <p className="mt-2 text-sm leading-relaxed">Screenshot-only Strategy v0.1. Upload a 1H context chart and a 15M view of the same instrument. Screenshot time defaults to upload time; untick the box below if the screenshots are not current. Gemini estimates visible swings, price and candle ranges; the server keeps all level-order, volatility, stop and reward-to-risk checks. No live price, volume, or news is checked.</p>
-        </div>
+      <div className="relative max-w-6xl mx-auto px-4 py-8 space-y-8">
         {/* Upload Area */}
         <div 
           onDrop={handleDrop} 
           onDragOver={handleDragOver} 
           className={cn(
-            "border-2 border-dashed rounded-3xl p-6 sm:p-12 text-center transition-all cursor-pointer backdrop-blur-sm",
+            "border-2 border-dashed rounded-3xl p-12 text-center transition-all cursor-pointer backdrop-blur-sm",
             selectedImage 
               ? "border-cyan-400/50 bg-cyan-500/10 shadow-[0_0_30px_rgba(34,211,238,0.2)]" 
               : "border-blue-500/30 bg-blue-500/5 hover:border-cyan-400/40 hover:bg-cyan-500/8 hover:shadow-[0_0_25px_rgba(34,211,238,0.15)]"
           )} 
           onClick={() => fileInputRef.current?.click()}
         >
-          <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp" onChange={handleImageSelect} className="hidden" />
+          <input ref={fileInputRef} type="file" accept="image/*" onChange={handleImageSelect} className="hidden" />
           {selectedImage ? (
             <div className="space-y-4 animate-in fade-in slide-in-from-bottom-4 duration-500">
               <img src={selectedImage} alt="Selected chart" className="max-h-96 mx-auto rounded-2xl border border-cyan-400/30 shadow-2xl" />
-              <p className="text-xs font-bold text-cyan-300 uppercase tracking-wider">Chart 1 — 1H context screenshot</p>
+              <p className="text-xs font-bold text-cyan-300 uppercase tracking-wider">Chart 1 — Main screenshot (timeframe read from chart)</p>
               <p className="text-sm text-slate-400 font-medium">{selectedFileName}</p>
               <p className="text-xs text-slate-600">Click or drop to replace</p>
             </div>
@@ -343,7 +383,7 @@ export default function ChartAnalyzer() {
                 <Upload className="w-10 h-10 text-cyan-400" />
               </div>
               <div>
-                <p className="text-lg font-bold text-white">Chart 1 — 1H context screenshot</p>
+                <p className="text-lg font-bold text-white">Chart 1 — Main screenshot (timeframe read from chart)</p>
                 <p className="text-sm text-slate-400 mt-1">Drop or click to select your chart</p>
                 <p className="text-xs text-slate-600 mt-3">PNG, JPG, JPEG • Max 10MB • TradingView, MT4, MT5 supported</p>
               </div>
@@ -351,39 +391,34 @@ export default function ChartAnalyzer() {
           )}
         </div>
 
-        {/* Chart 2 — Required second screenshot */}
+        {/* Chart 2 — Additional screenshot (optional) */}
         <div
           onDrop={handleDrop2}
           onDragOver={handleDragOver}
           className={cn(
-            "border-2 border-dashed rounded-2xl p-4 sm:p-5 text-center transition-all cursor-pointer backdrop-blur-sm",
+            "border-2 border-dashed rounded-2xl p-5 text-center transition-all cursor-pointer backdrop-blur-sm",
             selectedImage2
               ? "border-cyan-400/50 bg-cyan-500/10"
               : "border-slate-600/40 bg-slate-800/20 hover:border-cyan-400/40"
           )}
           onClick={() => fileInput2Ref.current?.click()}
         >
-          <input ref={fileInput2Ref} type="file" accept="image/png,image/jpeg,image/webp" onChange={handleImageSelect2} className="hidden" />
+          <input ref={fileInput2Ref} type="file" accept="image/*" onChange={handleImageSelect2} className="hidden" />
           {selectedImage2 ? (
             <div className="flex items-center justify-center gap-4">
               <img src={selectedImage2} alt="Second chart screenshot" className="max-h-28 rounded-xl border border-cyan-400/30" />
               <div className="text-left">
-                <p className="text-xs font-bold text-cyan-300 uppercase tracking-wider">Chart 2 — 15M entry screenshot</p>
+                <p className="text-xs font-bold text-cyan-300 uppercase tracking-wider">Chart 2 — Additional screenshot (timeframe read from chart)</p>
                 <p className="text-sm text-slate-400 font-medium mt-0.5">{selectedFileName2}</p>
                 <p className="text-[11px] text-slate-500 mt-1">Click to replace</p>
               </div>
             </div>
           ) : (
             <p className="text-sm text-slate-400">
-              <span className="font-bold text-slate-200">+ Chart 2 (required):</span> upload the 15M entry view of the same instrument and chart moment.
+              <span className="font-bold text-slate-200">+ Chart 2 (optional):</span> another screenshot of the same instrument. The analyzer reads its timeframe from the chart itself.
             </p>
           )}
         </div>
-
-        <label className="flex items-start gap-3 rounded-xl border border-slate-700 bg-slate-900/60 p-4 text-sm text-slate-200">
-          <input aria-label="Screenshot taken just now" type="checkbox" checked={screenshotTakenJustNow} onChange={event => setScreenshotTakenJustNow(event.target.checked)} className="mt-0.5 h-4 w-4 accent-cyan-400" />
-          <span><strong>Screenshot taken just now</strong><span className="mt-1 block text-xs text-slate-400">Checked by default. Untick to mark these charts as context only.</span></span>
-        </label>
 
         {/* Error Alert */}
         {error && (
@@ -408,13 +443,13 @@ export default function ChartAnalyzer() {
 
         {/* Action Buttons */}
         <div className="flex items-center gap-3">
-          <button
-            onClick={handleAnalyze}
-            disabled={!selectedImage || !selectedImage2 || isAnalyzing || (isPro ? usage >= limits.proDaily : usage >= limits.freeDaily)}
+          <button 
+            onClick={handleAnalyze} 
+            disabled={!selectedImage || isAnalyzing || (isPro ? usage >= limits.proDaily : usage >= limits.freeDaily)} 
             className={cn(
               "flex-1 flex items-center justify-center gap-2 py-4 rounded-xl font-bold text-sm tracking-wide transition-all",
-              !selectedImage || !selectedImage2 || isAnalyzing || (isPro ? usage >= limits.proDaily : usage >= limits.freeDaily)
-                ? "bg-slate-700 text-slate-500 cursor-not-allowed"
+              !selectedImage || isAnalyzing || (isPro ? usage >= limits.proDaily : usage >= limits.freeDaily) 
+                ? "bg-slate-700 text-slate-500 cursor-not-allowed" 
                 : "bg-gradient-to-r from-cyan-500 to-blue-500 hover:from-cyan-400 hover:to-blue-400 text-white shadow-[0_0_30px_rgba(34,211,238,0.4)] hover:shadow-[0_0_40px_rgba(34,211,238,0.5)]"
             )}
           >
@@ -454,22 +489,294 @@ export default function ChartAnalyzer() {
 
         {/* Results */}
         {result && !isAnalyzing && (
-          <div ref={resultRef} className="scroll-mt-20 sm:scroll-mt-24" aria-live="polite">
-            <ChartAnalyzerResultCard
-              result={{ ...result, log_id: result.log_id }}
-              contextOnly={analysisContextOnly || result.warnings.some(warning => /context only|screenshot is old|old screenshot/i.test(warning))}
-              isAdmin={isAdmin}
-              publishAvailable={false}
-              copyStatus={copyStatus}
-              accountBalance={accountBalance}
-              riskPercent={riskPercent}
-              riskBudget={riskBudget}
-              estimatedLots={estimatedLots}
-              positionSizeSupported={positionSizeSupported}
-              onCopySignal={handleCopySignal}
-              onAccountBalanceChange={setAccountBalance}
-              onRiskPercentChange={setRiskPercent}
-            />
+          <div ref={resultRef} className="space-y-6">
+            {/* Trade Decision Card */}
+            <div className={cn(
+              "rounded-2xl p-8 border-2 flex items-center justify-between flex-wrap gap-6 backdrop-blur-sm",
+              getTradeBadge(result.trade).bg, 
+              getTradeBadge(result.trade).border
+            )}>
+              <div className="flex items-center gap-4">
+                {(() => { 
+                  const BadgeIcon = getTradeBadge(result.trade).icon; 
+                  return <BadgeIcon className={cn("w-12 h-12", getTradeBadge(result.trade).text)} />; 
+                })()}
+                <div>
+                  <p className="text-xs font-bold uppercase tracking-widest text-slate-400">Trade Decision</p>
+                  <p className={cn("text-4xl font-black", getTradeBadge(result.trade).text)}>
+                    {getTradeBadge(result.trade).label}
+                  </p>
+                </div>
+              </div>
+              <div className="text-right">
+                <p className="text-xs font-bold uppercase tracking-widest text-slate-400">Confidence Score</p>
+                <p className={cn("text-4xl font-black", getConfidenceColor(result.confidence))}>
+                  {result.confidence}%
+                </p>
+                <p className={cn("text-xs font-semibold mt-1", getConfidenceColor(result.confidence))}>
+                  {getConfidenceLabel(result.confidence)}
+                </p>
+              </div>
+            </div>
+
+            {/* Confidence Bar */}
+            <div className="w-full bg-slate-700/50 rounded-full h-2.5 overflow-hidden border border-slate-600/50">
+              <div className={cn("h-full rounded-full transition-all duration-1000 shadow-lg", getConfidenceBg(result.confidence))} style={{ width: `${result.confidence}%` }}></div>
+            </div>
+
+            {/* Quick Info Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {[
+                { label: 'Instrument', value: result.instrument, icon: '📊', color: 'text-cyan-300' },
+                { label: 'Timeframe', value: result.timeframe, icon: '⏱️', color: 'text-cyan-300' },
+                { label: 'Trend Direction', value: result.trend, icon: '📈', color: getTrendColor(result.trend) },
+              ].map((item) => (
+                <div key={item.label} className="bg-slate-800/60 border border-slate-700/50 rounded-xl p-4 backdrop-blur-sm hover:border-cyan-400/30 transition-colors">
+                  <p className="text-xs font-bold uppercase tracking-widest text-slate-500 mb-2">{item.label}</p>
+                  <p className={cn("text-lg font-bold", item.color)}>{item.value}</p>
+                </div>
+              ))}
+            </div>
+
+            {/* Market Structure & Support/Resistance */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="bg-slate-800/60 border border-slate-700/50 rounded-2xl p-5 backdrop-blur-sm">
+                <p className="text-xs font-bold uppercase tracking-widest text-slate-500 mb-3">Market Structure</p>
+                <p className="text-sm text-slate-200 leading-relaxed">{result.marketStructure}</p>
+              </div>
+              <div className="bg-slate-800/60 border border-slate-700/50 rounded-2xl p-5 backdrop-blur-sm">
+                <p className="text-xs font-bold uppercase tracking-widest text-slate-500 mb-3">Support / Resistance Levels</p>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-xs text-slate-500">Support</p>
+                    <p className="text-lg font-bold text-emerald-400">{formatAnalyzerPrice(result.support, result.instrument)}</p>
+                  </div>
+                  <div className="text-center">
+                    <p className="text-2xl text-slate-600">—</p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-xs text-slate-500">Resistance</p>
+                    <p className="text-lg font-bold text-red-400">{formatAnalyzerPrice(result.resistance, result.instrument)}</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Trade Levels */}
+            <div className="bg-slate-800/60 border border-slate-700/50 rounded-2xl p-6 space-y-5 backdrop-blur-sm">
+              <div className="flex items-center justify-between mb-6">
+                <div className="flex items-center gap-3">
+                  <Shield className="w-5 h-5 text-cyan-400" />
+                  <h2 className="text-lg font-bold text-white">Trade Levels</h2>
+                </div>
+                
+                {/* ACTION BADGE - Shows BUY/SELL/WAIT prominently */}
+                <div className={cn(
+                  "px-6 py-3 rounded-xl font-bold text-lg flex items-center gap-2",
+                  result.trade.toUpperCase() === 'BUY' 
+                    ? 'bg-emerald-500/20 border border-emerald-500/50 text-emerald-400' 
+                    : result.trade.toUpperCase() === 'SELL' 
+                      ? 'bg-red-500/20 border border-red-500/50 text-red-400'
+                      : 'bg-blue-500/20 border border-blue-500/50 text-blue-300'
+                )}>
+                  {result.trade.toUpperCase() === 'BUY' && '↗️ BUY'}
+                  {result.trade.toUpperCase() === 'SELL' && '↘️ SELL'}
+                  {result.trade.toUpperCase() === 'WAIT' && '⏸️ WAIT'}
+                </div>
+              </div>
+
+              {/* Use these prices to [BUY/SELL] */}
+              <p className="text-xs text-slate-500 font-medium">
+                {result.trade.toUpperCase() === 'BUY' && '🔼 Use these prices to BUY'}
+                {result.trade.toUpperCase() === 'SELL' && '🔽 Use these prices to SELL'}
+                {result.trade.toUpperCase() === 'WAIT' && '⏸️ Wait for a better setup - do NOT trade now'}
+              </p>
+              <p className="text-xs text-slate-500">Screenshot close: {formatAnalyzerPrice(result.screenshotMarketPrice, result.instrument)}.</p>
+
+              {result.trade.toUpperCase() === 'WAIT' && (
+                <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl p-3 flex items-start gap-2.5">
+                  <span className="text-base leading-none mt-0.5">⏸️</span>
+                  <p className="text-xs sm:text-sm text-amber-200 leading-relaxed">
+                    <span className="font-bold text-amber-300">PLANNED — not active.</span> Do NOT trade now. This plan triggers only if price reaches the Entry level below.
+                  </p>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
+                {[
+                  { label: 'Entry (Chart)', value: formatAnalyzerPrice(result.entry, result.instrument), color: 'text-white', bg: 'bg-slate-700/50' },
+                  { label: 'Stop Loss', value: formatAnalyzerPrice(result.stopLoss, result.instrument), color: 'text-red-400', bg: 'bg-red-500/10' },
+                  { label: 'TP1 (1R)', value: formatAnalyzerPrice(result.tp1, result.instrument), color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
+                  { label: 'TP2 (2R)', value: formatAnalyzerPrice(result.tp2, result.instrument), color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
+                  { label: 'TP3 (3R)', value: formatAnalyzerPrice(result.tp3, result.instrument), color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
+                ].map((level) => (
+                  <button
+                    key={level.label}
+                    onClick={() => copyToClipboard(level.value)}
+                    className={cn("border border-slate-600/50 rounded-xl p-3 text-center transition-all hover:border-cyan-400/50 hover:shadow-lg group relative", level.bg)}
+                    title={`Click to copy ${level.label}`}
+                  >
+                    <p className="text-[10px] font-bold uppercase tracking-widest text-slate-500 mb-1">{level.label}</p>
+                    <p className={cn("text-sm font-bold", level.color)}>{level.value}</p>
+                    <div className="absolute -top-8 left-1/2 transform -translate-x-1/2 opacity-0 group-hover:opacity-100 transition-opacity text-xs bg-slate-700 text-cyan-300 px-2 py-1 rounded whitespace-nowrap pointer-events-none">
+                      {copiedValue === level.value ? '✓ Copied!' : 'Click to copy'}
+                    </div>
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center justify-between pt-4 border-t border-slate-700/50">
+                <div>
+                  <p className="text-xs text-slate-500 font-medium">Risk : Reward Ratio</p>
+                  <p className="text-2xl font-bold text-cyan-400 mt-1">{result.riskReward}</p>
+                </div>
+              </div>
+            </div>
+
+            {/* News Bias strip — one line, tap to expand */}
+            {isAdmin && result.trade.toUpperCase() !== 'WAIT' && (
+              <div className="rounded-2xl border border-amber-400/40 bg-amber-400/10 p-5">
+                <p className="text-xs font-bold uppercase tracking-widest text-amber-300">Admin confirmation</p>
+                <p className="mt-2 text-sm text-slate-300">Publish this screenshot-based setup using the chart Entry shown above.</p>
+                <button type="button" onClick={handleSendConfirm} disabled={isPublishing || publishMessage.startsWith('Published')} className="mt-4 w-full rounded-xl bg-amber-400 px-5 py-3 font-black text-slate-950 disabled:opacity-60">
+                  {isPublishing ? 'Publishing...' : publishMessage.startsWith('Published') ? 'Published' : 'Send Confirm'}
+                </button>
+                {publishMessage && <p className={cn('mt-3 text-sm', publishMessage.startsWith('Published') ? 'text-emerald-300' : 'text-red-300')}>{publishMessage}</p>}
+              </div>
+            )}
+
+            {result.newsHasEvent && result.newsEvent && (
+              <div className="bg-slate-800/60 border border-slate-700/50 rounded-2xl px-5 py-3.5 backdrop-blur-sm">
+                <button
+                  onClick={() => setShowNewsDetail(v => !v)}
+                  className="w-full flex items-center justify-between gap-3 text-left"
+                  title="Tap for the reason"
+                >
+                  <p className="text-sm font-bold truncate">
+                    <span className="text-slate-200">📰 {result.newsEvent}</span>
+                    <span className="mx-2 text-slate-500">→</span>
+                    {result.newsStatus === 'HIGH_IMPACT_UNASSESSED' ? (
+                      <span className="text-amber-400">⚠️ HIGH IMPACT</span>
+                    ) : (
+                      <>
+                        <span className={cn(
+                          result.newsPrediction === 'BUY' ? 'text-emerald-400' :
+                          result.newsPrediction === 'SELL' ? 'text-red-400' : 'text-slate-300'
+                        )}>
+                          {result.newsPrediction === 'BUY' ? 'BUY 🐂' : result.newsPrediction === 'SELL' ? 'SELL 🐻' : 'NEUTRAL ⚖️'}
+                        </span>
+                        {result.newsProbability !== undefined && (
+                          <span className={cn('ml-2', result.newsProbability >= 65 ? 'text-emerald-400' : 'text-amber-400')}>
+                            {result.newsProbability}%
+                          </span>
+                        )}
+                      </>
+                    )}
+                    {result.newsBigMove && <span className="ml-2 text-amber-400">· ⚠️ big move</span>}
+                  </p>
+                  <span className="text-xs text-slate-500 shrink-0">{showNewsDetail ? '▾' : '▸'}</span>
+                </button>
+                {showNewsDetail && result.newsReason && (
+                  <p className="text-xs text-slate-400 leading-relaxed mt-2 pt-2 border-t border-slate-700/50">
+                    {result.newsReason} <span className="text-slate-500">(news lean, not a promise)</span>
+                  </p>
+                )}
+              </div>
+            )}
+            {!result.newsHasEvent && (
+              <div className={cn(
+                'rounded-2xl border px-5 py-3.5 text-sm',
+                result.newsStatus === 'UNAVAILABLE'
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                  : 'border-slate-700/50 bg-slate-800/60 text-slate-300'
+              )}>
+                {result.newsStatus === 'UNAVAILABLE'
+                  ? 'High-impact news calendar is unavailable; today’s news status could not be confirmed.'
+                  : 'No high-impact news scheduled today for this pair.'}
+              </div>
+            )}
+
+            {/* Dual-timeframe alignment strip */}
+            {result.tfStatus && result.tfStatus !== 'SINGLE' && (
+              <div className={cn(
+                "rounded-2xl px-5 py-3.5 backdrop-blur-sm border",
+                result.tfStatus === 'ALIGNED' ? "bg-emerald-500/10 border-emerald-500/40" : "bg-amber-500/10 border-amber-500/40"
+              )}>
+                <p className="text-sm font-bold">
+                  {result.tfStatus === 'ALIGNED'
+                    ? <span className="text-emerald-300">🔄 Timeframes aligned ✅ — stronger signal</span>
+                    : <span className="text-amber-300">🔄 Timeframes disagree ⚠️ — WAIT recommended</span>}
+                </p>
+                {result.tfNote && <p className="text-xs text-slate-400 mt-1">{result.tfNote}</p>}
+              </div>
+            )}
+
+            {/* Reasoning & Warnings */}
+            <div className="bg-slate-800/60 border border-slate-700/50 rounded-2xl p-6 space-y-5 backdrop-blur-sm">
+              <h2 className="text-lg font-bold text-white">Analysis Reasoning</h2>
+              <p className="text-sm text-slate-300 leading-relaxed">{result.reasoning}</p>
+              {result.warnings && result.warnings !== 'None' && result.warnings !== '' && (
+                <div className="flex items-start gap-4 bg-blue-500/10 border border-blue-500/30 rounded-xl p-4 mt-4">
+                  <AlertTriangle className="w-5 h-5 text-blue-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-bold text-blue-300">⚠️ Important Warnings</p>
+                    <p className="text-sm text-blue-200/80 mt-1">{result.warnings}</p>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Position Size Calculator */}
+            <div className="bg-gradient-to-br from-cyan-500/10 to-blue-500/10 border border-cyan-500/30 rounded-2xl p-6 space-y-5 backdrop-blur-sm">
+              <div className="flex items-center gap-3">
+                <Zap className="w-5 h-5 text-cyan-400" />
+                <h2 className="text-lg font-bold text-white">Position Size Calculator</h2>
+              </div>
+              <div className="bg-slate-800/60 border border-cyan-500/20 rounded-xl p-6 text-center">
+                <p className="text-sm text-slate-300">Position sizing is unavailable in this legacy analyzer.</p>
+                <p className="text-xs text-slate-500 mt-2">Calculate risk and lot size with your broker’s verified contract details.</p>
+              </div>
+            </div>
+
+            {/* Comprehensive Disclaimer & Market Warning */}
+            <div className="space-y-4">
+              {/* Kill Zone Warning */}
+              <div className="bg-orange-500/15 border border-orange-500/40 rounded-xl p-5 space-y-3">
+                <div className="flex items-start gap-3">
+                  <AlertTriangle className="w-5 h-5 text-orange-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-bold text-orange-300">⚡ High Volatility Kill Zone</p>
+                    <p className="text-sm text-orange-200/80 mt-1">
+                      🔴 <strong>London Session (08:00-17:00 UTC)</strong> & <strong>New York Session (13:00-22:00 UTC)</strong> experience extreme volatility and rapid price movements. 
+                      Use TIGHTER stops and smaller positions during these windows. Many traders get stopped out in the kill zone — trade with caution.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Legal Disclaimer */}
+              <div className="bg-slate-800/60 border border-slate-700/40 rounded-xl p-5 space-y-3">
+                <p className="text-xs font-bold text-slate-300 uppercase tracking-wider">📋 Important Disclaimers</p>
+                <div className="space-y-2 text-xs text-slate-400 leading-relaxed">
+                  <p>
+                    <strong>🚫 Not Financial Advice:</strong> 4xLifeAI Chart Analyzer is an educational tool only. Nothing here constitutes financial advice, investment advice, or a recommendation to buy/sell. Always consult a licensed financial advisor before trading.
+                  </p>
+                  <p>
+                    <strong>📊 Probability, Not Certainty:</strong> All trading is based on <strong>probabilities, not predictions</strong>. No analysis tool (manual or AI) can predict exact market movements. Past performance does not guarantee future results.
+                  </p>
+                  <p>
+                    <strong>⚠️ Full Risk Disclosure:</strong> Trading and investing involve substantial risk of loss, including potential loss of principal. You could lose your entire investment. Only trade what you can afford to lose.
+                  </p>
+                  <p>
+                    <strong>💡 Recommended:</strong> Use your own verified analysis process and risk controls before placing any trade.
+                  </p>
+                </div>
+              </div>
+
+              {/* Simple Footer Disclaimer */}
+              <div className="bg-slate-800/40 border border-slate-700/30 rounded-xl p-4 text-center">
+                <p className="text-sm text-slate-400">Educational analysis from screenshots only. Not financial advice. Trading carries risk of loss.</p>
+              </div>
+            </div>
           </div>
         )}
 
@@ -477,7 +784,7 @@ export default function ChartAnalyzer() {
         {!result && !isAnalyzing && (
           <div className="bg-slate-800/60 border border-slate-700/50 rounded-2xl p-12 text-center space-y-4 backdrop-blur-sm">
             <Scan className="w-16 h-16 text-slate-600 mx-auto opacity-50" />
-            <p className="text-slate-400 text-sm font-medium">Upload exactly two chart screenshots to review their visible evidence</p>
+            <p className="text-slate-400 text-sm font-medium">Upload a chart to receive AI analysis and trade ideas from your screenshot</p>
             <p className="text-slate-600 text-xs">Supported: TradingView • MT4 • MT5 • CTrader • Any broker platform</p>
           </div>
         )}

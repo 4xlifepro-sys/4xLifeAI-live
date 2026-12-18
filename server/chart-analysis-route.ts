@@ -45,8 +45,9 @@ export function registerChartAnalysisRoute(
   requireAuth: RequestHandler,
   ai: GeminiChartReader | null,
   logStore: ChartAnalysisLogStore | null = createChartAnalysisLogStore(),
+  routeBase = '/api/chart-analyzer',
 ) {
-  app.post('/api/chart-analyzer', requireAuth, async (req, res: Response) => {
+  app.post(`${routeBase}`, requireAuth, async (req, res: Response) => {
     const checked = validateChartAnalysisRequest(req.body);
     if ('error' in checked) return res.status(400).json({ success: false, code: 'INVALID_SCREENSHOTS', error: checked.error });
     if (!process.env.GEMINI_API_KEY || !ai) {
@@ -95,7 +96,7 @@ export function registerChartAnalysisRoute(
     }
   });
 
-  app.get('/api/chart-analyzer/logs', requireAuth, async (req, res: Response) => {
+  app.get(`${routeBase}/logs`, requireAuth, async (req, res: Response) => {
     const userId = String((req as any).user?.id || '');
     if (!userId || !logStore) return res.status(503).json({ error: 'Analysis history is unavailable.' });
     try {
@@ -110,7 +111,7 @@ export function registerChartAnalysisRoute(
     }
   });
 
-  app.patch('/api/chart-analyzer/logs/:id/outcome', requireAuth, async (req, res: Response) => {
+  app.patch(`${routeBase}/logs/:id/outcome`, requireAuth, async (req, res: Response) => {
     const userId = String((req as any).user?.id || '');
     const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : {};
     const outcome = body.outcome as LoggedOutcome;
