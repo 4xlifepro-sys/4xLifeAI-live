@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Link, useLocation } from 'react-router-dom';
-import { LayoutDashboard, Home as HomeIcon, User, Share2, Sparkles, Cpu, LifeBuoy, Activity, LogOut, Shield, MoreVertical, Menu, X, Scan, Calculator, KeyRound } from 'lucide-react';
+import { LayoutDashboard, Home as HomeIcon, User, Share2, Sparkles, Cpu, LifeBuoy, Activity, LogOut, Shield, MoreVertical, Menu, X, Scan, Calculator } from 'lucide-react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
@@ -15,16 +15,12 @@ import Dashboard from './pages/Dashboard';
 import Account from './pages/Account';
 import Referrals from './pages/Referrals';
 import Admin from './pages/Admin';
-import CopilotSignal from './pages/admin/CopilotSignal';
 import ValidationAnalytics from './pages/ValidationAnalytics';
 import Trades from './pages/Trades';
 import Plans from './pages/Plans';
 import AICoach from './pages/AICoach';
 import ChartAnalyzer from './pages/ChartAnalyzer';
-import ChartAnalyzerBeta from './pages/ChartAnalyzerBeta';
-import ChartAnalysisStats from './pages/ChartAnalysisStats';
 import Support from './pages/Support';
-import License from './pages/License';
 import Signals from './pages/Signals';
 import TodaySignals from './pages/TodaySignals';
 import Calculators from './pages/Calculators';
@@ -110,17 +106,14 @@ function GlobalLayout() {
     { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { path: '/today-signals', label: "TODAY'S SIGNALS", icon: Activity },
     { path: '/chart-analyzer', label: 'Chart Analyzer', icon: Scan },
-    ...(isAdmin ? [{ path: '/chart-analyzer-beta', label: 'Analyzer Beta', icon: Scan }] : []),
     { path: '/calculators', label: 'Calculators', icon: Calculator },
     { path: '/plans', label: 'Plans', icon: Sparkles },
     { path: '/ai-coach', label: 'AI Coach', icon: Cpu },
-    { path: '/license', label: 'License', icon: KeyRound },
     { path: '/account', label: 'Account', icon: User },
     ...(isAdmin ? [{ path: '/admin', label: 'Admin', icon: Shield }] : []),
   ] : [
     { path: '/', label: 'Home', icon: HomeIcon },
     { path: '/plans', label: 'Plans', icon: Sparkles },
-    { path: '/license', label: 'License', icon: KeyRound },
     { path: '/support', label: 'Support', icon: LifeBuoy },
   ];
 
@@ -128,11 +121,9 @@ function GlobalLayout() {
     { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { path: '/today-signals', label: "Today's Signals", icon: Activity },
     { path: '/chart-analyzer', label: 'Chart Analyzer', icon: Scan },
-    ...(isAdmin ? [{ path: '/chart-analyzer-beta', label: 'Analyzer Beta', icon: Scan }] : []),
     { path: '/calculators', label: 'Calculators', icon: Calculator },
     { path: '/plans', label: 'Plans', icon: Sparkles },
     { path: '/ai-coach', label: 'AI Coach', icon: Cpu },
-    { path: '/license', label: 'License', icon: KeyRound },
     { path: '/account', label: 'Account', icon: User },
     ...(isAdmin ? [{ path: '/admin', label: 'Admin', icon: Shield }] : []),
     { path: '/trades', label: 'Trade Monitor', icon: Activity },
@@ -142,7 +133,6 @@ function GlobalLayout() {
   ] : [
     { path: '/', label: 'Home', icon: HomeIcon },
     { path: '/plans', label: 'Plans', icon: Sparkles },
-    { path: '/license', label: 'License', icon: KeyRound },
     { path: '/support', label: 'Support', icon: LifeBuoy },
   ];
 
@@ -160,11 +150,11 @@ function GlobalLayout() {
         <div className="absolute inset-0 bg-gradient-to-r from-blue-500/5 via-teal-500/5 to-blue-500/5 pointer-events-none" />
         <p className="text-xs text-[#8A95A5] font-sans tracking-wider flex flex-wrap items-center justify-center gap-2 relative z-10">
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 font-black text-[10px] uppercase tracking-widest border border-blue-500/20">
-            SCREENSHOT ANALYSIS BETA
+            LIVE PLATFORM
           </span>
-          <span className="font-semibold text-slate-300">AI chart analysis and trade ideas from your screenshots.</span>
+          <span className="font-semibold text-slate-300">Secure Signal Network</span>
           <span className="text-white font-black text-sm tracking-widest uppercase hover:text-blue-400 transition-colors drop-shadow-[0_0_10px_rgba(59,130,246,0.5)]">
-            4xLifeAI
+            4xFiveAI
           </span>
         </p>
       </div>
@@ -365,7 +355,7 @@ function GlobalLayout() {
                   }}
                   className="w-full flex items-center justify-center gap-3 px-4 py-3.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl shadow-[0_0_20px_rgba(16,185,129,0.3)] transition-all uppercase text-sm tracking-wide border border-emerald-500/30 cursor-pointer"
                 >
-                  <span>Install 4xLifeAI App</span>
+                  <span>Install 4xFiveAI App</span>
                 </button>
               )}
 
@@ -392,7 +382,6 @@ function GlobalLayout() {
           <Route path="/" element={<Home />} />
           <Route path="/plans" element={<Plans />} />
           <Route path="/support" element={<Support />} />
-          <Route path="/license" element={<License />} />
           
           <Route path="/login" element={<Login />} />
           <Route path="/signup" element={<Signup />} />
@@ -407,12 +396,9 @@ function GlobalLayout() {
           <Route path="/account" element={<ProtectedRoute><Account /></ProtectedRoute>} />
           <Route path="/referrals" element={<ProtectedRoute><Referrals /></ProtectedRoute>} />
           <Route path="/admin" element={<AdminRoute><Admin /></AdminRoute>} />
-          <Route path="/admin/copilot-signal" element={<AdminRoute><CopilotSignal /></AdminRoute>} />
           <Route path="/validation" element={<ProtectedRoute><ValidationAnalytics /></ProtectedRoute>} />
           <Route path="/ai-coach" element={<ProtectedRoute><AICoach /></ProtectedRoute>} />
           <Route path="/chart-analyzer" element={<ProtectedRoute><ChartAnalyzer /></ProtectedRoute>} />
-          <Route path="/chart-analyzer-beta" element={<AdminRoute><ChartAnalyzerBeta /></AdminRoute>} />
-          <Route path="/chart-analyzer-beta/stats" element={<AdminRoute><ChartAnalysisStats /></AdminRoute>} />
           <Route path="/calculators" element={<ProtectedRoute><Calculators /></ProtectedRoute>} />
           <Route path="/signals" element={<ProtectedRoute><Signals /></ProtectedRoute>} />
         </Routes>
@@ -423,16 +409,25 @@ function GlobalLayout() {
           <div className="flex flex-col md:flex-row justify-between items-center gap-6">
             <div className="flex items-center gap-3">
               <Logo size={24} />
-              <span className="font-bold text-sm tracking-tight text-white font-sans">4xLifeAI</span>
-              <span className="text-xs text-[#5D6B80] border-l border-[#202735] pl-3">Chart Analysis Beta</span>
+              <span className="font-bold text-sm tracking-tight text-white font-sans">4xFiveAI</span>
+              <span className="text-xs text-[#5D6B80] border-l border-[#202735] pl-3">Premium Signal Intelligence</span>
             </div>
             
+            <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-8 text-xs text-[#8A95A5]">
+              <div>
+                Signal Intelligence Platform
+              </div>
+              <div className="hidden sm:block text-[#202735]">|</div>
+              <div>
+                Status: <span className="text-emerald-400 font-semibold">● ACTIVE NODE</span>
+              </div>
+            </div>
+
             <div className="text-xs text-[#5D6B80] text-center">
-              &copy; 2026 4xLifeAI. All rights reserved.
+              &copy; 2026 4xFiveAI. All rights reserved.
               <div className="mt-1">Developed by <span className="text-cyan-400 font-semibold">Tofik Mohammed</span></div>
             </div>
           </div>
-          <p className="mx-auto mt-6 max-w-3xl text-center text-xs leading-5 text-[#8A95A5]">Educational analysis from screenshots only. No live price, news or volume checked. Not financial advice. Trading carries risk of loss.</p>
         </div>
       </footer>
     </div>

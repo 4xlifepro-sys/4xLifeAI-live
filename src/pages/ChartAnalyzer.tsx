@@ -4,15 +4,10 @@ import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import { formatLegacyAnalyzerPrice } from '../lib/chartAnalyzerDisplay';
 import { useAuth } from '../context/AuthContext';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
-}
-
-function formatAnalyzerPrice(value: string | number | null | undefined, instrument: string): string {
-  return formatLegacyAnalyzerPrice(value, instrument);
 }
 
 function createTimeframeHeaderCrop(dataUrl: string): Promise<string> {
@@ -77,7 +72,7 @@ const ANALYSIS_STEPS = [
   'Evaluating momentum indicators...',
   'Calculating optimal risk levels...',
   'Generating professional trade setup...',
-  'Finalizing screenshot-based analysis...'
+  'Finalizing institutional-grade analysis...'
 ];
 
 export default function ChartAnalyzer() {
@@ -211,18 +206,12 @@ export default function ChartAnalyzer() {
         timeframeImageBase64_2,
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session?.access_token) {
-        setError('Please sign in again to analyze charts.');
-        return;
-      }
-      const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` };
-      let res = await fetch('/api/chart-analyzer', { method: 'POST', headers, body: requestBody });
+      let res = await fetch('/api/chart-analyzer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: requestBody });
       
       if (res.status === 503) {
         setAnalysisStep(analysisStep);
         await new Promise(r => setTimeout(r, 3000));
-        res = await fetch('/api/chart-analyzer', { method: 'POST', headers, body: requestBody });
+        res = await fetch('/api/chart-analyzer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: requestBody });
       }
       
       const data = await res.json();
@@ -273,12 +262,6 @@ export default function ChartAnalyzer() {
         setResult(current => current ? {
           ...current,
           entry: String(data.signal.entry_price),
-          screenshotMarketPrice: String(data.signal.entry_price),
-          stopLoss: String(data.signal.sl),
-          tp1: String(data.signal.tp1),
-          tp2: String(data.signal.tp2),
-          tp3: String(data.signal.tp3),
-          riskReward: '1:3',
         } : current);
       }
       setPublishMessage('Published to Today Signals, All Signals, and Engine Signal.');
@@ -334,7 +317,7 @@ export default function ChartAnalyzer() {
               <h1 className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-400">
                 Professional Chart Scanner
               </h1>
-              <p className="text-sm text-slate-400 mt-0.5">AI chart analysis from your screenshots</p>
+              <p className="text-sm text-slate-400 mt-0.5">Real-time institutional-grade price action analysis</p>
             </div>
           </div>
           <div className="flex items-center gap-4 text-xs mt-4 flex-wrap">
@@ -549,14 +532,14 @@ export default function ChartAnalyzer() {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-xs text-slate-500">Support</p>
-                    <p className="text-lg font-bold text-emerald-400">{formatAnalyzerPrice(result.support, result.instrument)}</p>
+                    <p className="text-lg font-bold text-emerald-400">{result.support}</p>
                   </div>
                   <div className="text-center">
                     <p className="text-2xl text-slate-600">—</p>
                   </div>
                   <div className="text-right">
                     <p className="text-xs text-slate-500">Resistance</p>
-                    <p className="text-lg font-bold text-red-400">{formatAnalyzerPrice(result.resistance, result.instrument)}</p>
+                    <p className="text-lg font-bold text-red-400">{result.resistance}</p>
                   </div>
                 </div>
               </div>
@@ -591,7 +574,7 @@ export default function ChartAnalyzer() {
                 {result.trade.toUpperCase() === 'SELL' && '🔽 Use these prices to SELL'}
                 {result.trade.toUpperCase() === 'WAIT' && '⏸️ Wait for a better setup - do NOT trade now'}
               </p>
-              <p className="text-xs text-slate-500">Screenshot close: {formatAnalyzerPrice(result.screenshotMarketPrice, result.instrument)}.</p>
+              <p className="text-xs text-slate-500">Entry uses the visible current-price marker from the lowest-timeframe screenshot. Screenshot price: {result.screenshotMarketPrice || 'Unavailable'}.</p>
 
               {result.trade.toUpperCase() === 'WAIT' && (
                 <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl p-3 flex items-start gap-2.5">
@@ -604,11 +587,11 @@ export default function ChartAnalyzer() {
 
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
                 {[
-                  { label: 'Entry (Chart)', value: formatAnalyzerPrice(result.entry, result.instrument), color: 'text-white', bg: 'bg-slate-700/50' },
-                  { label: 'Stop Loss', value: formatAnalyzerPrice(result.stopLoss, result.instrument), color: 'text-red-400', bg: 'bg-red-500/10' },
-                  { label: 'TP1 (1R)', value: formatAnalyzerPrice(result.tp1, result.instrument), color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
-                  { label: 'TP2 (2R)', value: formatAnalyzerPrice(result.tp2, result.instrument), color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
-                  { label: 'TP3 (3R)', value: formatAnalyzerPrice(result.tp3, result.instrument), color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
+                  { label: 'Entry (Chart)', value: result.entry, color: 'text-white', bg: 'bg-slate-700/50' },
+                  { label: 'Stop Loss', value: result.stopLoss, color: 'text-red-400', bg: 'bg-red-500/10' },
+                  { label: 'TP1 (1R)', value: result.tp1, color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
+                  { label: 'TP2 (2R)', value: result.tp2, color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
+                  { label: 'TP3 (3R)', value: result.tp3, color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
                 ].map((level) => (
                   <button
                     key={level.label}
@@ -732,8 +715,9 @@ export default function ChartAnalyzer() {
                 <h2 className="text-lg font-bold text-white">Position Size Calculator</h2>
               </div>
               <div className="bg-slate-800/60 border border-cyan-500/20 rounded-xl p-6 text-center">
-                <p className="text-sm text-slate-300">Position sizing is unavailable in this legacy analyzer.</p>
-                <p className="text-xs text-slate-500 mt-2">Calculate risk and lot size with your broker’s verified contract details.</p>
+                <p className="text-xs text-slate-500 font-medium">Risk Amount = 1% of $1,000</p>
+                <p className="text-3xl font-black text-cyan-400 mt-2">$20.00</p>
+                <p className="text-xs text-slate-500 mt-2">Maximum loss if Stop Loss is hit</p>
               </div>
             </div>
 
@@ -767,14 +751,16 @@ export default function ChartAnalyzer() {
                     <strong>⚠️ Full Risk Disclosure:</strong> Trading and investing involve substantial risk of loss, including potential loss of principal. You could lose your entire investment. Only trade what you can afford to lose.
                   </p>
                   <p>
-                    <strong>💡 Recommended:</strong> Use your own verified analysis process and risk controls before placing any trade.
+                    <strong>💡 Recommended:</strong> For the BEST results, use <strong>4xFiveAI Automated Signal Engine</strong> (Dashboard → Today's Signals) which generates institutional-grade signals 24/7. Auto-signals outperform manual analysis.
                   </p>
                 </div>
               </div>
 
               {/* Simple Footer Disclaimer */}
               <div className="bg-slate-800/40 border border-slate-700/30 rounded-xl p-4 text-center">
-                <p className="text-sm text-slate-400">Educational analysis from screenshots only. Not financial advice. Trading carries risk of loss.</p>
+                <p className="text-[11px] text-slate-500 font-mono uppercase tracking-wider">
+                  ⚠️ Chart Analysis Tool • Educational Purpose • Not Financial Advice • Trade at Your Own Risk
+                </p>
               </div>
             </div>
           </div>
@@ -784,7 +770,7 @@ export default function ChartAnalyzer() {
         {!result && !isAnalyzing && (
           <div className="bg-slate-800/60 border border-slate-700/50 rounded-2xl p-12 text-center space-y-4 backdrop-blur-sm">
             <Scan className="w-16 h-16 text-slate-600 mx-auto opacity-50" />
-            <p className="text-slate-400 text-sm font-medium">Upload a chart to receive AI analysis and trade ideas from your screenshot</p>
+            <p className="text-slate-400 text-sm font-medium">Upload a chart to receive professional, institutional-grade trading analysis</p>
             <p className="text-slate-600 text-xs">Supported: TradingView • MT4 • MT5 • CTrader • Any broker platform</p>
           </div>
         )}

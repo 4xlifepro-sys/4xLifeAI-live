@@ -1,4 +1,11 @@
+import { GoogleGenAI } from "@google/genai";
 import { sendTelegramMessage } from "./telegram.js";
+import { scannerState } from "./scanner.js";
+
+const ai = process.env.GEMINI_API_KEY ? new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
+}) : null;
 
 // Session definitions (UTC times)
 interface TradingSession {
@@ -38,6 +45,10 @@ function getCurrentSession(): TradingSession | null {
 
 interface MarketStatus {
   session: TradingSession;
+  volatility: "HIGH" | "MEDIUM" | "LOW";
+  activeSignals: number;
+  confidence: number;
+  pairs: string[];
   time: string;
 }
 
@@ -47,25 +58,52 @@ function generateMarketStatus(): MarketStatus {
     throw new Error("No active trading session");
   }
 
+  const now = new Date();
+  const activeSignals = scannerState.signals.filter(s => s.tier !== "Reject").length;
+  
+  // Calculate volatility from ATR or market state
+  const avgConfidence = scannerState.signals.length > 0
+    ? Math.round(scannerState.signals.reduce((sum, s) => sum + (s.aiConfidence || 50), 0) / scannerState.signals.length)
+    : 50;
+
+  // Determine volatility based on active signals and confidence
+  let volatility: "HIGH" | "MEDIUM" | "LOW" = "MEDIUM";
+  if (activeSignals > 3 && avgConfidence > 70) volatility = "HIGH";
+  if (activeSignals === 0 && avgConfidence < 50) volatility = "LOW";
+
   return {
     session,
-    time: new Date().toISOString(),
+    volatility,
+    activeSignals,
+    confidence: avgConfidence,
+    pairs: scannerState.pairStatuses.map(p => p.pair),
+    time: now.toISOString(),
   };
 }
 
 function generateMarketVisualization(status: MarketStatus): string {
+  // Create emoji-based visual representation as plain text
+  const volatilityEmoji = status.volatility === "HIGH" ? "🔴🔴🔴" : status.volatility === "MEDIUM" ? "🟡🟡⚪" : "🟢⚪⚪";
+  const confidenceBar = "█".repeat(Math.ceil(status.confidence / 10)) + "░".repeat(10 - Math.ceil(status.confidence / 10));
+  
   return `
 ╔════════════════════════════════════════════════╗
 ║  ${status.session.emoji}  ${status.session.name.toUpperCase()} SESSION UPDATE
 ║  ${status.session.timezone}
 ╚════════════════════════════════════════════════╝
 
-📊 SYSTEM STATUS
+📊 MARKET STATUS
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-⚙️ Automatic signal generation: DISABLED
+🎯 Active Signals:  ${String(status.activeSignals).padEnd(2)} ${status.activeSignals > 2 ? "🔥" : "⏳"}
 
-🔍 Analysis: Customer-submitted chart screenshots only
+📈 Volatility:     ${status.volatility.padEnd(6)} ${volatilityEmoji}
+
+💪 Confidence:     ${String(status.confidence).padEnd(3)}%
+                  ${confidenceBar}
+
+🔍 Scanning:       ${status.pairs.slice(0, 3).join(" | ")}
+                  ${status.pairs.slice(3, 6).join(" | ") || ""}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -75,8 +113,42 @@ function generateMarketVisualization(status: MarketStatus): string {
 }
 
 async function generateSessionMessage(status: MarketStatus): Promise<string> {
-  return `${status.session.emoji} <b>${status.session.name} Session Update</b>\n\n`
-    + `Automatic signal generation is disabled. Screenshot analysis is customer-initiated.`;
+  if (!ai) {
+    return `${status.session.emoji} **${status.session.name} Session Update**\n\n` +
+           `📊 Active Signals: ${status.activeSignals}\n` +
+           `📈 Volatility: ${status.volatility}\n` +
+           `💪 Confidence: ${status.confidence}%\n\n` +
+           `Scanning: ${status.pairs.join(", ") || "Initializing..."}\n` +
+           `Stay focused. The best trades come to those who wait for confirmation.`;
+  }
+
+  try {
+    const prompt = `You are a professional trading coach. Generate a SHORT (3-4 sentences max), motivational market update for the ${status.session.name} session.
+
+Current market state:
+- Active signals: ${status.activeSignals}
+- Market volatility: ${status.volatility}
+- System confidence: ${status.confidence}%
+- Pairs being scanned: ${status.pairs.join(", ")}
+
+Guidelines:
+- Be encouraging but realistic
+- No fluff, just actionable insight
+- Mention the specific volatility condition (high/medium/low)
+- End with a single short trading wisdom line
+- Keep it under 150 characters total`;
+
+    const response = await ai.models.generateContent({
+      model: "gemini-1.5-flash",
+      contents: prompt,
+    });
+
+    const text = response.text || "";
+    return `${status.session.emoji} <b>${status.session.name} Session</b>\n\n${text}`;
+  } catch (e) {
+    console.error("Failed to generate session message:", e);
+    return `${status.session.emoji} **${status.session.name} Session Update**\n\nStay disciplined. Signals coming soon.`;
+  }
 }
 
 async function sendSessionUpdate(): Promise<void> {

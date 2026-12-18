@@ -4,6 +4,6 @@ dist/
 coverage/
 .DS_Store
 *.log
+config.local.ts
 .env*
 !.env.example
-config.local.ts

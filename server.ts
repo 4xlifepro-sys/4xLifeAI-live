@@ -1,23 +1,255 @@
 import 'dotenv/config';
 import express from "express";
-import { listDrafts, saveDraft, deleteDraft, listAdminSignals } from './server/signal-draft-store.js';
-import { registerChartAnalysisRoute } from './server/chart-analysis-route.js';
-import { registerLegacyChartAnalyzerRoute } from './server/legacy-chart-analyzer-route.js';
-import { registerLegacyManualSignalRoute } from './server/legacy-manual-signal-route.js';
-import { registerCanonicalHostRedirect } from './server/canonical-host-redirect.js';
-import { registerPriceStatusRoute } from './server/price-status-route.js';
+import {
+  publishBuiltSignal,
+  listDrafts,
+  saveDraft,
+  deleteDraft,
+  listAdminSignals,
+  calculateConfidence,
+  generateReason,
+} from "./server/signal-builder.js";
+import { predictNewsFromCalendar } from "./server/news-prediction.js";
+import { analyzeChartWithGemini } from "./server/gemini-chart-analyzer.js";
+import multer from "multer";
 import path from "path";
 import fs from "fs";
 import { createServer as createViteServer } from "vite";
-import { startExistingSignalTracker } from "./server/existing-signal-tracker.js";
+import { startScanner, scannerState, latestMarketState, rejectionStats } from "./server/scanner.js";
 import { startSessionMessaging, sendSessionUpdate } from "./server/sessionMessaging.js";
 import { supabase } from './server/supabase.js';
 import { formatFreeTpHitMessage, sendTelegramMessage, sendTelegramOutcomeToVipAndFree, sendTelegramToVipAndFree } from './server/telegram.js';
 
+import { randomUUID } from 'crypto';
 import { GoogleGenAI } from "@google/genai";
 
 const adminAlertCooldown = new Map<string, number>();
 let notificationsTableAvailable = true;
+
+// ---- Forex Factory economic calendar (free public feed, no API key) ----
+type FFEvent = {
+  title: string;
+  country: string; // currency code e.g. USD
+  date: string;
+  time?: string;
+  impact: string;  // Low | Medium | High | Holiday
+  forecast: string;
+  previous: string;
+  actual?: string;
+};
+
+type ChartImage = { mimeType: 'image/png' | 'image/jpeg' | 'image/webp'; data: string };
+
+function parseChartImage(value: unknown): ChartImage | null {
+  const match = String(value || '').match(/^data:(image\/(?:png|jpe?g|webp));base64,([A-Za-z0-9+/=]+)$/i);
+  if (!match) return null;
+  const mimeType = match[1].toLowerCase().replace('image/jpg', 'image/jpeg') as ChartImage['mimeType'];
+  return { mimeType, data: match[2] };
+}
+
+function normalizeVisibleTimeframe(value: unknown): string | null {
+  const label = String(value || '').toUpperCase().trim().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  const bareMinuteMatch = label.match(/^(1|2|3|5|10|15|20|30|45|60)$/);
+  if (bareMinuteMatch) return `${Number(bareMinuteMatch[1])}M`;
+  const minuteMatch = label.match(/^(\d{1,2})\s*(?:M|MIN|MINS|MINUTE|MINUTES)$/) || label.match(/^M\s*(\d{1,2})$/);
+  if (minuteMatch && [1, 2, 3, 4, 5, 10, 15, 20, 30, 45, 60].includes(Number(minuteMatch[1]))) return `${Number(minuteMatch[1])}M`;
+  const hourMatch = label.match(/^(\d{1,2})\s*(?:H|HR|HRS|HOUR|HOURS)$/) || label.match(/^H\s*(\d{1,2})$/);
+  if (hourMatch && [1, 2, 3, 4, 6, 8, 12].includes(Number(hourMatch[1]))) return `${Number(hourMatch[1])}H`;
+  const dayMatch = label.match(/^(\d{1,2})\s*(?:D|DAY|DAYS)$/) || label.match(/^D\s*(\d{1,2})$/);
+  if (dayMatch && [1, 2, 3].includes(Number(dayMatch[1]))) return `${Number(dayMatch[1])}D`;
+  const weekMatch = label.match(/^(\d{1,2})\s*(?:W|WK|WEEK|WEEKS)$/) || label.match(/^W\s*(\d{1,2})$/);
+  if (weekMatch && Number(weekMatch[1]) === 1) return '1W';
+  const monthMatch = label.match(/^(\d{1,2})\s*(?:MO|MONTH|MONTHS)$/) || label.match(/^MO\s*(\d{1,2})$/);
+  if (monthMatch && Number(monthMatch[1]) === 1) return '1MO';
+  return null;
+}
+
+function normalizeAnalysisTimeframes(value: unknown): { image1: string | null; image2: string | null } {
+  const [first = '', second = ''] = String(value || '').split(/\s*(?:\/|,|;|\band\b|&)\s*/i);
+  return {
+    image1: normalizeVisibleTimeframe(first),
+    image2: normalizeVisibleTimeframe(second),
+  };
+}
+
+function sanitizeUnverifiedTimeframes(value: unknown, verifiedTimeframes: Set<string>): string {
+  const pattern = /\b(?:(\d{1,2})\s*-?\s*(?:M|MIN(?:UTE)?S?|H|HR|HRS|HOUR|HOURS|D|DAY|DAYS|W|WK|WEEK|WEEKS|MO|MONTH|MONTHS)|([MHDW])\s*(\d{1,2}))\b/gi;
+  const sentences = String(value || '').split(/(?<=[.!?])\s+/);
+  return sentences.filter((sentence) => {
+    const mentionsRelativeTimeframe = /\b(?:higher|lower|larger|smaller)\s+time ?frames?\b|\b(?:HTF|LTF)\b/i.test(sentence);
+    if (mentionsRelativeTimeframe && verifiedTimeframes.size < 2) return false;
+    return Array.from(sentence.matchAll(pattern)).every((match) => {
+      const timeframe = normalizeVisibleTimeframe(match[0]);
+      return timeframe !== null && verifiedTimeframes.has(timeframe);
+    });
+  }).join(' ').replace(/\s+/g, ' ').replace(/\s+([,.!?;:])/g, '$1').trim();
+}
+
+async function readVisibleTimeframes(ai: any, image1: ChartImage, image2: ChartImage | null): Promise<{ image1: string | null; image2: string | null }> {
+  const parts: any[] = [
+    { text: `Read ONLY the timeframe selector/label visibly printed in the upper-left chart header of each attached screenshot. The crop is a magnified upper-left header region, not a full chart. In TradingView headers, the interval appears between the instrument name and broker, for example “Euro / U.S. Dollar · 15 · Pepperstone” means 15M and “Euro / U.S. Dollar · 5 · Pepperstone” means 5M. Treat a bare 1, 5, 15, or 30 directly after the instrument name as minutes, not hours. Copy each image's visible interval exactly and normalize to 1M, 5M, 15M, 1H, 4H, 1D, etc. Do not use price values, dates, candles, or information from the other image to guess. Return JSON only: {"image1":"<recognized timeframe or UNREADABLE>","image2":"<recognized timeframe or UNREADABLE>"}. Image 1 is the first attached crop; image 2 is the second. If the second image is absent, set image2 to UNREADABLE. Do not return a timeframe not visibly shown.` },
+    { inlineData: { mimeType: image1.mimeType, data: image1.data } },
+  ];
+  if (image2) parts.push({ inlineData: { mimeType: image2.mimeType, data: image2.data } });
+  try {
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-pro',
+      contents: [{ role: 'user', parts }],
+      config: { temperature: 0, responseMimeType: 'application/json' },
+    });
+    const result = JSON.parse(response.text || '{}');
+    return {
+      image1: normalizeVisibleTimeframe(result.image1),
+      image2: image2 ? normalizeVisibleTimeframe(result.image2) : null,
+    };
+  } catch {
+    return { image1: null, image2: null };
+  }
+}
+
+function parseForexFactoryEventUtc(event: FFEvent): string | null {
+  const rawTimestamp = String(event.date || '').trim();
+  if (!rawTimestamp) return null;
+  const timestamp = Date.parse(rawTimestamp);
+  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
+}
+
+function normalizeAnalysisNewsTime(analysis: any): string | null {
+  const candidate = String(analysis?.newsTime || analysis?.news_time || '').trim();
+  if (!candidate) return null;
+  const parsed = new Date(candidate);
+  if (!Number.isFinite(parsed.getTime())) return null;
+  return parsed.toISOString();
+}
+
+function normalizeCalendarTitle(value: unknown): string {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+function calendarDateKey(date: Date, timeZone?: string): string {
+  let parts: Intl.DateTimeFormatPart[];
+  try {
+    parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timeZone || 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date);
+  } catch {
+    parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date);
+  }
+  const part = (type: string) => parts.find((item) => item.type === type)?.value || '';
+  return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
+function pairCurrencies(pair: string): string[] {
+  const normalized = String(pair || '').toUpperCase().replace(/[^A-Z]/g, '');
+  if (normalized.includes('XAU') || normalized.includes('XAG') || normalized.includes('GOLD') || normalized.includes('SILVER')) return ['USD'];
+  const code = normalized.slice(0, 6);
+  return code.length === 6 ? [code.slice(0, 3), code.slice(3, 6)] : [];
+}
+
+function getUpcomingHighImpactEvents(events: FFEvent[], currencies: string[], timeZone?: string): Array<{ event: FFEvent; timestamp: string }> {
+  const now = Date.now();
+  const today = calendarDateKey(new Date(now), timeZone);
+  const relevantCurrencies = new Set(currencies.map((currency) => currency.toUpperCase()));
+  return events
+    .map((event) => ({ event, timestamp: parseForexFactoryEventUtc(event) }))
+    .filter(({ event, timestamp }) => {
+      if ((event.impact || '').toLowerCase() !== 'high' || !timestamp) return false;
+      const eventDate = new Date(timestamp);
+      if (eventDate.getTime() <= now || calendarDateKey(eventDate, timeZone) !== today) return false;
+      return relevantCurrencies.has(String(event.country || '').toUpperCase());
+    })
+    .sort((a, b) => new Date(a.timestamp!).getTime() - new Date(b.timestamp!).getTime())
+    .map(({ event, timestamp }) => ({ event, timestamp: timestamp! }));
+}
+
+function matchCalendarEvent(events: FFEvent[], title: string, currencies: string[], timeZone?: string): string | null {
+  const normalizedTitle = normalizeCalendarTitle(String(title || '').split('·')[0]);
+  if (!normalizedTitle) return null;
+  return getUpcomingHighImpactEvents(events, currencies, timeZone)
+    .find(({ event }) => normalizeCalendarTitle(event.title) === normalizedTitle)?.timestamp || null;
+}
+let ffCache: { at: number; events: FFEvent[] } | null = null;
+const FF_CACHE_MS = 15 * 60 * 1000; // 15 minutes
+
+async function getEconomicCalendar(): Promise<FFEvent[]> {
+  if (ffCache && Date.now() - ffCache.at < FF_CACHE_MS) {
+    console.log('[calendar] cache hit', {
+      ageSeconds: Math.floor((Date.now() - ffCache.at) / 1000),
+      events: ffCache.events.length,
+    });
+    return ffCache.events;
+  }
+  try {
+    const resp = await fetch('https://nfs.faireconomy.media/ff_calendar_thisweek.json', {
+      headers: { 'User-Agent': 'Mozilla/5.0 (4xLifeAI Chart Analyzer)' },
+    });
+    if (!resp.ok) throw new Error(`FF feed ${resp.status}`);
+    const data = (await resp.json()) as FFEvent[];
+    ffCache = { at: Date.now(), events: Array.isArray(data) ? data : [] };
+    console.log('[calendar] fetched live feed', {
+      fetchedAtUtc: new Date(ffCache.at).toISOString(),
+      events: ffCache.events.length,
+    });
+    return ffCache.events;
+  } catch (e) {
+    console.error('[calendar] fetch failed:', (e as any)?.message || e);
+    return ffCache?.events || [];
+  }
+}
+
+function isEconomicCalendarAvailable(): boolean {
+  return Boolean(ffCache && Date.now() - ffCache.at <= FF_CACHE_MS * 2);
+}
+
+// Build a compact, high-impact-only calendar string for the analysis engine.
+// We include the currency so Gemini can match it to the detected pair.
+// Times are shown in the viewer's local timezone when provided (like Forex Factory).
+function buildCalendarPromptBlock(events: FFEvent[], timeZone?: string): string {
+  const now = Date.now();
+  const today = calendarDateKey(new Date(now), timeZone);
+  const highImpact = events.filter((event) => {
+    if ((event.impact || '').toLowerCase() !== 'high') return false;
+    const timestamp = parseForexFactoryEventUtc(event);
+    if (!timestamp) return false;
+    const eventDate = new Date(timestamp);
+    return eventDate.getTime() > now && calendarDateKey(eventDate, timeZone) === today;
+  });
+  if (highImpact.length === 0) return 'NONE (no upcoming high-impact events for today).';
+  return highImpact
+    .sort((a, b) => Date.parse(a.date) - Date.parse(b.date))
+    .slice(0, 20)
+    .map((event) => {
+      const timestamp = parseForexFactoryEventUtc(event);
+      const date = timestamp ? new Date(timestamp) : new Date(NaN);
+      let when: string;
+      if (isNaN(date.getTime())) when = event.date;
+      else if (timeZone) {
+        try {
+          when = date.toLocaleString('en-US', { timeZone, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' (user local time)';
+        } catch {
+          when = date.toUTCString().replace(':00 GMT', ' GMT') + ' (GMT)';
+        }
+      } else {
+        when = date.toUTCString().replace(':00 GMT', ' GMT') + ' (GMT)';
+      }
+      const actual = event.actual && event.actual !== '' ? event.actual : 'PENDING';
+      return `- ${when} | ${event.country} | ${event.title} | forecast: ${event.forecast || 'n/a'} | previous: ${event.previous || 'n/a'} | actual: ${actual}`;
+    })
+    .join('\n');
+}
 
 function escapeTelegramHtml(value: string) {
   return value
@@ -205,21 +437,19 @@ async function updateUserSubscription(email: string, plan: CanonicalPlan, credit
   return result.error;
 }
 
-const DEFAULT_COACH_SYSTEM_INSTRUCTION = "You are the 4xLifeAI Coach. Provide concise educational guidance about risk management, position sizing, trading psychology, and market terminology. Do not generate trading signals, choose BUY or SELL, or invent market evidence.";
-
 function getPrompts() {
   try {
-    const data = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'prompts.json'), 'utf8'));
-    const instruction = typeof data?.coach_system_instruction === 'string'
-      ? data.coach_system_instruction.trim().slice(0, 20000)
-      : '';
-    return { coach_system_instruction: instruction || DEFAULT_COACH_SYSTEM_INSTRUCTION };
-  } catch {
-    return { coach_system_instruction: DEFAULT_COACH_SYSTEM_INSTRUCTION };
+    const data = fs.readFileSync(path.join(process.cwd(), 'prompts.json'), 'utf8');
+    return JSON.parse(data);
+  } catch (e) {
+    return {
+      coach_system_instruction: "You are the 4xLifeAI Coach, an expert in Smart Money Concepts (SMC) and quantitative trading. You help users with risk management, position sizing, understanding market structure (BOS, CHoCH, Order Blocks, Liquidity Sweeps), and trading psychology. Keep responses concise, professional, and directly actionable. Avoid long generic paragraphs.",
+      signal_explainer_prompt: "You are an expert forex trader. Explain this signal to a user in plain English:\nPair: ${signal.pair}\nDirection: ${signal.direction}\nConfidence Score: ${signal.aiConfidence}%\nStatus: ${signal.tier}\nMarket Regime: ${signal.diagnostics?.confidenceBreakdown?.regime === 5 ? 'Trending (Clean)' : 'Chop / Mixed'}\nWhy this triggered:\n- ATR, VWAP, EMA alignments were matched\n- Pullback and stochastic were confirmed\n- Stop Loss is well placed\n\nGive a short, punchy 2-3 sentence explanation of why this trade looks good and what market structure we are following. No fluffy intros. Keep it to the point."
+    };
   }
 }
 
-function savePrompts(prompts: { coach_system_instruction: string }) {
+function savePrompts(prompts: any) {
   fs.writeFileSync(path.join(process.cwd(), 'prompts.json'), JSON.stringify(prompts, null, 2), 'utf8');
 }
 
@@ -335,7 +565,15 @@ async function startServer() {
   const PORT = process.env.PORT || 3000;
 
   // Initialize the internal analysis provider
-  const ai = process.env.GEMINI_API_KEY ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }) : null;
+  const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+
+  await ensureAdminUser();
+
+  // Start the background scanner
+  await startScanner();
+
+  // Start session-based motivational messaging (every 4-6 hours during trading sessions)
+  startSessionMessaging();
 
   app.disable('x-powered-by');
 
@@ -349,9 +587,8 @@ async function startServer() {
     res.setHeader('Content-Security-Policy', "default-src 'self' https: wss: data: blob: 'unsafe-inline'");
     next();
   });
-  registerCanonicalHostRedirect(app);
 
-  app.use(express.json({ limit: '30mb' }));
+  app.use(express.json({ limit: '10mb' }));
   app.use((req, res, next) => {
     res.on('finish', () => {
       if (req.path.startsWith('/api/') && res.statusCode >= 500) {
@@ -361,11 +598,24 @@ async function startServer() {
     next();
   });
 
-  app.get("/api/health", (_req, res) => {
-    res.json({ status: "ok", uptime: process.uptime(), timestamp: new Date().toISOString() });
-  });
+  // Health check endpoint for external monitoring (UptimeRobot, etc.)
+  app.get("/api/health", (req, res) => {
+    const lastScanAge = scannerState.stats.lastScanTime ? Date.now() - scannerState.stats.lastScanTime : -1;
+    const isHealthy = lastScanAge >= 0 && lastScanAge < 30000; // Unhealthy if no scan in 30s
 
-  registerPriceStatusRoute(app);
+    res.status(isHealthy ? 200 : 503).json({
+      status: isHealthy ? "ok" : "degraded",
+      uptime: process.uptime(),
+      timestamp: new Date().toISOString(),
+      scanner: {
+        isRunning: isHealthy,
+        lastScanTime: scannerState.stats.lastScanTime ? new Date(scannerState.stats.lastScanTime).toISOString() : null,
+        scansLastHour: scannerState.stats.scanCycles,
+        activeSignals: scannerState.signals.length,
+        isDegraded: scannerState.stats.isDegraded
+      }
+    });
+  });
 
   // TEST ENDPOINT: Send a session message immediately (for testing)
   app.get("/api/test-session-message", async (req, res) => {
@@ -385,6 +635,40 @@ async function startServer() {
     }
   });
 
+  // DIAGNOSTIC ENDPOINT: Show why engine is/isn't firing signals
+  app.get("/api/debug/signal-engine", async (req, res) => {
+    const state = {
+      timestamp: new Date().toISOString(),
+      scanner: {
+        isRunning: scannerState.stats.lastScanTime ? Date.now() - scannerState.stats.lastScanTime < 30000 : false,
+        lastScanTime: scannerState.stats.lastScanTime ? new Date(scannerState.stats.lastScanTime).toISOString() : null,
+        scanCycles: scannerState.stats.scanCycles,
+      },
+      signals: {
+        active: scannerState.signals.filter(s => s.tier !== 'Reject').length,
+        rejected: scannerState.signals.filter(s => s.tier === 'Reject').length,
+        total: scannerState.signals.length,
+      },
+      pairs: {
+        configured: scannerState.pairStatuses.map(p => ({
+          pair: p.pair,
+          lastUpdate: p.lastScanTime || null,
+          status: p.status,
+        })),
+      },
+      recentSignals: scannerState.signals.slice(0, 5).map(s => ({
+        pair: s.pair,
+        direction: s.direction,
+        tier: s.tier,
+        status: s.status,
+        timestamp: s.timestamp,
+        confidence: s.aiConfidence,
+      })),
+    };
+
+    res.json(state);
+  });
+
   app.post("/api/admin/notify-signup", async (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const fullName = String(req.body?.fullName || 'New user').trim();
@@ -401,6 +685,130 @@ async function startServer() {
     res.json({ success: true });
   });
 
+  // API Routes
+  // Real-time Event Stream (SSE) for zero-database overhead memory state
+  app.get("/api/stream", (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders();
+
+    const sendState = () => {
+      res.write(`data: ${JSON.stringify({
+        stats: scannerState.stats,
+        pairStatuses: scannerState.pairStatuses,
+        marketStates: Array.from(latestMarketState.values()).map(ms => {
+          const st = scannerState.pairStatuses.find(p => p.pair === ms.pair);
+          return { ...ms, status: st ? st.status : 'success' };
+        }),
+        rejectionStats,
+        confidenceHistory: scannerState.confidenceHistory
+      })}\n\n`);
+    };
+
+    // Send initial immediately
+    sendState();
+
+    // Send updates every second. (In memory, no DB cost)
+    const intervalId = setInterval(sendState, 1000);
+
+    req.on("close", () => {
+      clearInterval(intervalId);
+    });
+  });
+
+  app.get("/api/state", async (req, res) => {
+    let recentSignals: any[] = [];
+    let activeSignalsCount = 0;
+    let signalsTodayCount = 0;
+    const scannerSummary = {
+      isRunning: false,
+      lastScanTime: null as string | null,
+      scansLastHour: 0,
+      activeSignals: 0,
+      isDegraded: false
+    };
+
+    if (supabase) {
+      const { data } = await supabase
+        .from('signals')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(20);
+      
+      if (data) {
+        recentSignals = data.map((d: any) => ({
+        ...d,
+      newsEvent: d.news_event || d.newsEvent,
+      newsPrediction: d.news_prediction || d.newsPrediction,
+      newsProbability: d.news_probability || d.newsProbability,
+      newsReason: d.news_reason || d.newsReason,
+          entry: d.entry_price,
+          timestamp: d.created_at,
+          aiConfidence: (d.confidence || 0) * 10,
+          score: d.score || ((d.confidence || 0) * 10),
+        }));
+      }
+
+      // Fetch authentic counts from Supabase database to avoid 20-item local limitation mismatch
+      const { count: activeCount } = await supabase
+        .from('signals')
+        .select('*', { count: 'exact', head: true })
+        .eq('is_active', true)
+        .in('status', ['LIVE', 'TP1_HIT', 'TP2_HIT']);
+      if (activeCount !== null) activeSignalsCount = activeCount;
+
+      const startOfDay = new Date();
+      startOfDay.setHours(0, 0, 0, 0);
+
+      const { count: todayCount } = await supabase
+        .from('signals')
+        .select('*', { count: 'exact', head: true })
+        .gte('created_at', startOfDay.toISOString())
+        .neq('status', 'REJECTED_BY_ADMIN');
+      if (todayCount !== null) signalsTodayCount = todayCount;
+
+      const { data: activeOpps } = await supabase
+        .from('active_opportunities')
+        .select('*');
+      
+      if (activeOpps) {
+         scannerState.activeOpportunities = activeOpps;
+      }
+
+    } else {
+      recentSignals = scannerState.signals.slice(0, 20);
+      const validMem = scannerState.signals.filter(s => s.tier !== 'Reject');
+      activeSignalsCount = validMem.filter(s => s.status === 'ACTIVE').length;
+      signalsTodayCount = validMem.filter(s => new Date(s.timestamp).toDateString() === new Date().toDateString()).length;
+    }
+
+    const lastScanAge = scannerState.stats.lastScanTime ? Date.now() - scannerState.stats.lastScanTime : -1;
+    scannerSummary.isRunning = lastScanAge >= 0 && lastScanAge < 30000;
+    scannerSummary.lastScanTime = scannerState.stats.lastScanTime ? new Date(scannerState.stats.lastScanTime).toISOString() : null;
+    scannerSummary.scansLastHour = scannerState.stats.scanCycles;
+    scannerSummary.activeSignals = scannerState.signals.length;
+    scannerSummary.isDegraded = scannerState.stats.isDegraded;
+
+    res.json({
+        scanner: scannerSummary,
+        opportunities: scannerState.activeOpportunities || [],
+        stats: scannerState.stats,
+        pairStatuses: scannerState.pairStatuses,
+        latestSignal: recentSignals.find(s => s.status !== 'REJECTED' && s.tier !== 'Reject') || null,
+        signals: recentSignals, 
+        activeSignalsCount,
+        signalsTodayCount,
+        activeOpportunities: scannerState.activeOpportunities || [],
+        marketStates: Array.from(latestMarketState.values()).map(ms => {
+          const st = scannerState.pairStatuses.find(p => p.pair === ms.pair);
+          return { ...ms, status: st ? st.status : 'success' };
+        }),
+        rejectionStats,
+        confidenceHistory: scannerState.confidenceHistory
+    });
+  });
+
   app.get("/api/signals", async (req, res) => {
     if (supabase) {
       const { data } = await supabase
@@ -415,13 +823,13 @@ async function startServer() {
           breakeven_at: d.breakeven_at,
           entry: d.entry_price,
           timestamp: d.created_at,
-          aiConfidence: d.aiConfidence ?? ((d.confidence || 0) * 10),
-          score: d.score ?? d.aiConfidence ?? ((d.confidence || 0) * 10),
+          aiConfidence: (d.confidence || 0) * 10,
+          score: d.score || ((d.confidence || 0) * 10),
         })));
         return;
       }
     }
-    res.json([]);
+    res.json(scannerState.signals);
   });
 
   app.get("/api/trades", async (req, res) => {
@@ -444,7 +852,13 @@ async function startServer() {
         openTrades = allTrades.filter((t: any) => t.is_active);
         closedTrades = allTrades.filter((t: any) => !t.is_active && t.result);
       }
+    } else {
+      // In-memory fallback
+      allTrades = scannerState.signals.filter(s => s.tier !== 'Reject');
+      openTrades = allTrades.filter(s => ['LIVE', 'TP1_HIT', 'TP2_HIT'].includes(s.status));
+      closedTrades = allTrades.filter(s => s.status === 'CLOSED' || s.result === 'LOSS' || s.result === 'WIN' || s.result === 'PARTIAL WIN');
     }
+
     // Process Stats
     const totalTrades = closedTrades.length;
     let winningTrades = 0;
@@ -519,6 +933,10 @@ async function startServer() {
     // Expectancy: (Win Rate * Average Win) - (Loss Rate * Average Loss)
     const expectancy = ((winRate / 100) * averageWin) - ((lossRate / 100) * averageLoss);
 
+    const averageCycleDuration = scannerState.stats.scanCycles > 0 
+        ? Math.round(scannerState.stats.totalScanDurationMs / scannerState.stats.scanCycles) 
+        : 0;
+
     res.json({
       openTrades,
       closedTrades,
@@ -546,12 +964,60 @@ async function startServer() {
         bestTrade,
         worstTrade,
         consecutiveWins,
-        consecutiveLosses,
+        consecutiveLosses
       },
-      telemetry: { trackingMode: 'existing-signals-only' },
+      telemetry: {
+        telegramPushes: scannerState.stats.telegramPushes,
+        duplicateEvents: scannerState.stats.duplicateEvents,
+        rateLimitRecoveries: scannerState.stats.rateLimitRecoveries,
+        lastSignalTimestamp: scannerState.stats.lastSignalTimestamp,
+        lastTradeTimestamp: scannerState.stats.lastTradeTimestamp,
+        scannerUptime: Date.now() - scannerState.stats.scannerStartTime,
+        averageCycleDuration
+      }
     });
   });
 
+  app.get("/api/market-state", (req, res) => {
+    res.json({
+      states: Array.from(latestMarketState.values())
+    });
+  });
+
+  const priceCache: { timestamp: number; data: any } = { timestamp: 0, data: [] };
+  const PRICE_CACHE_TTL = 5000;
+
+  app.get("/api/prices", async (req, res) => {
+    if (priceCache.data.length > 0 && Date.now() - priceCache.timestamp < PRICE_CACHE_TTL) {
+      return res.json({ prices: priceCache.data, cached: true });
+    }
+
+    try {
+      const liveModule: any = await import('./server/live-market-feed.js');
+      // Kept in sync with server/scanner.ts APPROVED_PAIRS (9-pair roster:
+      // XAUUSD + 5 forex majors + 3 crypto; Oil excluded, Silver/BNB dropped).
+      const approved = [
+        'XAUUSD',
+        'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD',
+        'BTCUSD', 'ETHUSD', 'SOLUSD',
+      ];
+      const results: any[] = [];
+      for (const [index, pair] of approved.entries()) {
+        const item = await liveModule.getLatestPrice(pair);
+        results.push(item);
+        if (index !== approved.length - 1) {
+          await new Promise(r => setTimeout(r, 35));
+        }
+      }
+
+      priceCache.timestamp = Date.now();
+      priceCache.data = results;
+      res.json({ prices: results, cached: false });
+    } catch (error: any) {
+      console.error('[API /api/prices] error:', error?.message || error);
+      res.status(500).json({ error: 'Failed to fetch prices', message: error?.message || String(error) });
+    }
+  });
 
   app.get("/api/config", (req, res) => {
     res.json({
@@ -566,17 +1032,14 @@ async function startServer() {
   const runtimeReferralBalances: Record<string, any> = {};
 
   const requireAuth = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
-    const token = req.headers.authorization?.match(/^Bearer\s+(\S+)$/i)?.[1];
-    if (!token) return res.status(401).json({ error: "Sign in required" });
-    if (!supabase) return res.status(503).json({ error: "Authentication is unavailable" });
-    try {
-      const { data: { user }, error } = await supabase.auth.getUser(token);
-      if (error || !user) return res.status(401).json({ error: "Invalid token" });
-      (req as any).user = user;
-      next();
-    } catch {
-      return res.status(503).json({ error: "Authentication is unavailable" });
-    }
+    const authHeader = req.headers.authorization;
+    if (!authHeader) return res.status(401).json({ error: "Missing authorization header" });
+    const token = authHeader.replace('Bearer ', '');
+    const { data: { user }, error } = await supabase.auth.getUser(token);
+    if (error || !user) return res.status(401).json({ error: "Invalid token" });
+    
+    (req as any).user = user;
+    next();
   };
 
   app.get("/api/auth/admin-status", requireAuth, async (req, res) => {
@@ -677,6 +1140,15 @@ async function startServer() {
         );
       }
       
+      // In-memory fallback
+      if (signalsList.length === 0) {
+        const fallbackToday = new Date();
+        fallbackToday.setUTCHours(0,0,0,0);
+        signalsList = scannerState.signals
+          .filter(s => s.tier !== 'Reject' && new Date(s.timestamp).getTime() >= fallbackToday.getTime())
+          .reverse();
+      }
+      
       // Enforce Free plan scan limit only when not explicitly disabled (e.g. dashboard overview)
       let limitInfo = { limited: false, limit: scanLimit, viewed: 0, remaining: null as number | null };
       const noLimit = req.query.noLimit === '1' || req.query.noLimit === 'true';
@@ -740,15 +1212,9 @@ async function startServer() {
         news_prediction: d.news_prediction,
         news_probability: d.news_probability,
         news_reason: d.news_reason,
-        timeframe: d.timeframe,
-        signal_type: d.signal_type,
-        trigger_price: d.trigger_price,
-        strategy: d.strategy,
-        trend: d.trend,
-        analysis_reason: d.analysis_reason,
         confidence: d.confidence,
-        aiConfidence: d.aiConfidence ?? ((d.confidence || 0) * 10),
-        score: d.score ?? d.aiConfidence ?? ((d.confidence || 0) * 10),
+        aiConfidence: (d.confidence || 0) * 10,
+        score: d.score || d.confidence,
         status: d.status,
         is_active: d.is_active,
         result: d.result,
@@ -841,6 +1307,137 @@ async function startServer() {
     return aliases[normalized] || normalized;
   }
 
+  async function publishManualSignal(analysis: any, pair: string): Promise<{ ok: boolean; error?: string; signal?: any }> {
+    if (!supabase) return { ok: false, error: 'Supabase not available' };
+
+    const trade = String(analysis.trade || '').toUpperCase();
+    if (trade !== 'BUY' && trade !== 'SELL') {
+      return { ok: false, error: `Invalid trade direction: ${analysis.trade}` };
+    }
+
+    const direction = trade;
+    const entry = num(analysis.entry);
+    const sl = num(analysis.stopLoss);
+    const tp1 = num(analysis.tp1);
+    const tp2 = num(analysis.tp2);
+    const tp3 = num(analysis.tp3);
+    const confidence = Math.min(80, Math.max(0, Number(analysis.confidence) || 0));
+
+    if (entry === null || sl === null || tp1 === null || tp2 === null || tp3 === null) {
+      return { ok: false, error: 'Missing required price levels' };
+    }
+    if (confidence < 65) {
+      return { ok: false, error: 'Confidence below 65: setup must remain WAITING' };
+    }
+
+    const isLong = direction === 'BUY';
+    if (isLong && sl >= entry) return { ok: false, error: 'BUY SL must be below entry' };
+      if (!isLong && sl <= entry) return { ok: false, error: 'SELL SL must be above entry' };
+
+    // Cancel any existing active signal for this pair
+    await supabase
+      .from('signals')
+      .update({ status: 'CLOSED', is_active: false, closed_at: new Date().toISOString(), result: 'CANCELLED' })
+      .eq('pair', pair)
+      .in('status', ['LIVE', 'TP1_HIT', 'TP2_HIT'])
+      .eq('is_active', true);
+
+    const now = new Date().toISOString();
+    const risk = Math.abs(entry - sl);
+    const rr = risk > 0 ? (Math.abs(tp1 - entry) / risk).toFixed(1) : '0.0';
+    const newsBias = {
+      lean: String(analysis.newsPrediction || 'NEUTRAL').toUpperCase(),
+      probability: analysis.newsHasEvent ? Math.max(50, Math.min(75, Number(analysis.newsProbability) || 50)) : undefined,
+      eventSummary: analysis.newsEvent || undefined,
+      bullishScenario: analysis.newsReason || undefined,
+      bearishScenario: undefined,
+    };
+
+    const normalizedNewsTime = normalizeAnalysisNewsTime(analysis);
+    const hasFutureNews = Boolean(
+      analysis.newsHasEvent &&
+      analysis.newsEvent &&
+      normalizedNewsTime &&
+      new Date(normalizedNewsTime).getTime() > Date.now(),
+    );
+    console.log('[signal] news mapping', {
+      pair,
+      matchedTitle: analysis.newsEvent || null,
+      normalizedUtc: normalizedNewsTime,
+      nowUtc: new Date().toISOString(),
+      remainingSeconds: normalizedNewsTime
+        ? Math.floor((new Date(normalizedNewsTime).getTime() - Date.now()) / 1000)
+        : null,
+      saved: hasFutureNews,
+    });
+
+    const signalPayload: any = {
+      pair,
+      direction,
+      bias: isLong ? 'BULLISH' : 'BEARISH',
+      score: confidence,
+      tier: confidence >= 75 ? 'Strong' : confidence >= 70 ? 'Good' : confidence >= 65 ? 'Valid' : 'Reject',
+      confidence: Math.min(10, Math.max(1, Math.round(confidence / 10))),
+      entry_price: entry,
+      sl,
+      original_sl: sl,
+      tp1,
+      tp2,
+      tp3,
+      created_at: now,
+      status: 'LIVE',
+      is_active: true,
+      news_event: hasFutureNews ? String(analysis.newsEvent) : null,
+      news_impact: hasFutureNews ? 'HIGH' : null,
+      news_time: hasFutureNews ? normalizedNewsTime : null,
+      news_prediction: hasFutureNews ? String(analysis.newsPrediction || 'NEUTRAL').toUpperCase() : null,
+      news_probability: hasFutureNews ? Math.max(50, Math.min(75, Number(analysis.newsProbability) || 50)) : null,
+      news_reason: hasFutureNews ? String(analysis.newsReason || '') : null,
+      reason: `${analysis.reasoning || 'Manual screenshot signal'}${hasFutureNews ? ` NEWS: ${analysis.newsEvent} — ${analysis.newsPrediction || 'NEUTRAL'} ${analysis.newsProbability || 50}% — ${analysis.newsReason || ''}` : ''}`,
+    };
+
+    let { error: insertError } = await supabase.from('signals').insert([signalPayload]);
+    if (insertError && /news_(?:event|impact|time|prediction|probability|reason).*column|column.*news_(?:event|impact|time|prediction|probability|reason)/i.test(insertError.message)) {
+      const compatiblePayload = { ...signalPayload };
+      for (const newsColumn of ['news_event', 'news_impact', 'news_time', 'news_prediction', 'news_probability', 'news_reason']) {
+        delete compatiblePayload[newsColumn];
+      }
+      const retry = await supabase.from('signals').insert([compatiblePayload]);
+      insertError = retry.error;
+    }
+    if (insertError) {
+      return { ok: false, error: insertError.message };
+    }
+
+    // Telegram broadcast
+    const emoji = isLong ? '🟢' : '🔴';
+    const msg = `${emoji} <b>4xFiveAI MANUAL SIGNAL</b>\n\n`
+      + `Pair: ${pair}\n`
+      + `Signal: ${trade}\n\n`
+      + `Entry: ${entry}\n`
+      + `SL: ${sl}\n`
+      + `TP1: ${tp1}\n`
+      + `TP2: ${tp2}\n`
+      + `TP3: ${tp3}\n`
+      + `RR: 1:${rr}\n`
+      + `Confidence: ${confidence}%\n\n`
+      + `${analysis.reasoning || ''}\n\n`
+      + (analysis.newsHasEvent && analysis.newsEvent
+        ? `📰 NEWS: ${analysis.newsEvent}\n`
+          + `News bias: ${String(analysis.newsPrediction || 'NEUTRAL').toUpperCase()} `
+          + `${Number(analysis.newsProbability) || 50}%\n`
+          + `News scenario: ${analysis.newsReason || 'Monitor the event and volatility.'}`
+        : '📰 NEWS: No high-impact news scheduled today for this pair.');
+
+    await sendTelegramMessage(msg, process.env.TELEGRAM_VIP_CHAT_ID || undefined);
+
+    // Mark pair as manual override so auto engine skips it
+    const { MANUAL_OVERRIDE_PAIRS } = await import('./server/scanner.js');
+    MANUAL_OVERRIDE_PAIRS.add(pair);
+
+    return { ok: true, signal: signalPayload };
+  }
+
   function formatSignalTelegramMessage(signal: any, label = 'SIGNAL') {
     const isLong = signal.direction === 'BUY' || signal.direction === 'LONG';
     const emoji = isLong ? '🟢' : '🔴';
@@ -873,6 +1470,10 @@ async function startServer() {
         : '\n📰 No high-impact news scheduled today for this pair.');
   }
 
+  async function sendSignalTelegram(signal: any, label = 'SIGNAL') {
+    return sendTelegramMessage(formatSignalTelegramMessage(signal, label));
+  }
+
   const requireAdmin = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
     const authHeader = req.headers.authorization;
     if (!authHeader) return res.status(401).json({ error: "Missing authorization header" });
@@ -894,10 +1495,6 @@ async function startServer() {
     (req as any).user = user;
     next();
   };
-
-  registerLegacyChartAnalyzerRoute(app, requireAuth, ai);
-  registerLegacyManualSignalRoute(app, requireAdmin);
-  registerChartAnalysisRoute(app, requireAdmin, ai, undefined, '/api/chart-analyzer-beta');
 
   app.post("/api/payments", requireAuth, async (req, res) => {
     if (!supabase) return res.status(500).json({ error: "4x System Error" });
@@ -1164,7 +1761,7 @@ async function startServer() {
     }
   });
 
-  app.get("/api/admin/prompts", requireAdmin, async (req, res) => {
+  app.get("/api/admin/prompts", async (req, res) => {
     try {
       res.json(getPrompts());
     } catch (e: any) {
@@ -1172,15 +1769,13 @@ async function startServer() {
     }
   });
 
-  app.post("/api/admin/prompts", requireAdmin, async (req, res) => {
+  app.post("/api/admin/prompts", async (req, res) => {
     try {
-      const coach_system_instruction = typeof req.body?.coach_system_instruction === 'string'
-        ? req.body.coach_system_instruction.trim().slice(0, 20000)
-        : '';
-      if (!coach_system_instruction) {
-        return res.status(400).json({ error: "Missing coach prompt configuration" });
+      const { coach_system_instruction, signal_explainer_prompt } = req.body;
+      if (!coach_system_instruction || !signal_explainer_prompt) {
+        return res.status(400).json({ error: "Missing required prompt configurations" });
       }
-      savePrompts({ coach_system_instruction });
+      savePrompts({ coach_system_instruction, signal_explainer_prompt });
       res.json({ success: true });
     } catch (e: any) {
       res.status(500).json({ error: e.message });
@@ -1292,7 +1887,7 @@ async function startServer() {
     res.json({ success: true });
   });
 
-  app.post("/api/chat", requireAuth, async (req, res) => {
+  app.post("/api/chat", async (req, res) => {
     try {
       const { prompt, history } = req.body;
       
@@ -1303,7 +1898,6 @@ async function startServer() {
       contents.push({ role: 'user', parts: [{ text: prompt }] });
 
       const prompts = getPrompts();
-      if (!ai) return res.status(503).json({ error: 'AI services are temporarily unavailable.' });
 
       const response = await ai.models.generateContent({
         model: 'gemini-2.5-flash',
@@ -1329,6 +1923,354 @@ async function startServer() {
     }
   });
 
+  // AI Chart Analyzer Endpoint
+  app.post("/api/chart-analyzer", async (req, res) => {
+    try {
+      const { imageBase64, chartType, imageBase64_2, timezone, timeframeImageBase64, timeframeImageBase64_2 } = req.body;
+      
+      if (!imageBase64) {
+        return res.status(400).json({ error: "No image provided" });
+      }
+
+      const image1 = parseChartImage(imageBase64);
+      const image2 = imageBase64_2 ? parseChartImage(imageBase64_2) : null;
+      if (!image1 || (imageBase64_2 && !image2)) {
+        return res.status(400).json({ error: 'Please upload chart images in PNG, JPEG, or WebP format.' });
+      }
+      const base64Data = image1.data;
+      const base64Data2 = image2?.data || '';
+      const timeframeImage1 = (timeframeImageBase64 && parseChartImage(timeframeImageBase64)) || image1;
+      const timeframeImage2 = (timeframeImageBase64_2 && parseChartImage(timeframeImageBase64_2)) || image2;
+      const visibleTimeframes = await readVisibleTimeframes(ai, timeframeImage1, timeframeImage2);
+
+      // Fetch the free Forex Factory high-impact calendar for the news bias
+      const calendarEvents = await getEconomicCalendar();
+      const tz = typeof timezone === 'string' && timezone ? timezone : undefined;
+      const calendarBlock = buildCalendarPromptBlock(calendarEvents, tz);
+      
+      const chartAnalyzerPrompt = `You are 4xLifeAI Chart Analyzer, an expert institutional price action analyst specialized in generating actionable trading signals.
+
+HIGH-IMPACT ECONOMIC CALENDAR (red-folder events only, ${tz ? "times in the USER'S LOCAL time" : 'times in GMT/UTC'}):
+${calendarBlock}
+
+${base64Data2 ? `TWO-CHART MODE — TWO screenshots are attached:
+IMAGE #1 (first image) = the primary chart.
+IMAGE #2 (second image) = a second chart for the same instrument.
+Read each timeframe from the visible label in the top-left chart header. For TradingView headers, “Euro / U.S. Dollar · 15 · Pepperstone” means 15M and “Euro / U.S. Dollar · 5 · Pepperstone” means 5M. Put both detected intervals in timeframe in image order, such as "15M/5M". Do not assume IMAGE #1 or IMAGE #2 has a particular timeframe.
+` : `SINGLE-CHART MODE — read the timeframe from the visible label in the top-left chart header. For example, “Euro / U.S. Dollar · 15 · Pepperstone” means 15M. Put the detected interval in timeframe. Do not infer or assume a timeframe.`}Analyze the trading chart screenshot(s) using professional price action methodology.
+
+IMPORTANT: Analyze every attached screenshot in full and use the visible chart evidence for market structure, trend, support/resistance, stop loss, and setup. For Entry, use the latest readable current-price marker from the screenshot with the lowest readable timeframe label; if timeframe labels are unreadable, use IMAGE #1. Do not substitute a live market quote for that screenshot price.
+
+Determine:
+1. Trend (Bullish/Bearish/Range)
+2. Market Structure (HH/HL/LH/LL or Neutral)
+3. Support & Resistance levels
+4. Momentum (Strong/Weak/Exhausted)
+5. Setup Quality (Breakout/Pullback/Rejection/Continuation)
+6. Trade Decision (BUY/SELL/WAIT)
+7. Entry Type (BUY STOP/SELL STOP/IMMEDIATE BUY/IMMEDIATE SELL)
+8. Entry Price (use the current-price marker from the screenshot with the lowest readable timeframe)
+8. Stop Loss (beyond nearest swing)
+9. TP1, TP2, TP3 at exactly 1R, 2R, and 3R, calculated only from Entry and Stop Loss
+10. Risk:Reward ratio
+11. Confidence Score (0-80%) — never return more than 80
+12. Reasoning (why this trade exists)
+13. Warnings (any risks to be aware of)
+14. News Bias — use only upcoming high-impact red-folder events for today in the calendar above and only currencies that belong to the detected instrument. If there are no matching events, set newsHasEvent=false; never invent a news event.
+15. Timeframe Alignment (ONLY when two charts are attached; otherwise tfStatus = "SINGLE")
+
+NEWS BIAS RULES (use ONLY the calendar events above whose currency matches the detected pair):
+- First detect the instrument's currencies (e.g. EURUSD → EUR + USD; XAUUSD/Gold → USD only).
+- Pick the single most important upcoming or just-released high-impact event for those currencies. If none match, set newsHasEvent=false.
+- Direction logic (how the number moves the currency, then the pair):
+  * Actual BEATS forecast → that currency stronger. Actual MISSES forecast → that currency weaker.
+  * If not yet released (actual PENDING), lean on Forecast vs Previous (much higher forecast = market expects a strong number = currency-positive bias).
+  * Convert the currency effect into a pair direction (base up or quote up), then output BUY or SELL for the pair. Use NEUTRAL only when the calendar clearly implies no directional edge.
+- newsProbability: 50-75 integer. Bigger forecast-vs-previous gap or a released beat/miss = higher number. Never above 75 (news is a lean, not a certainty).
+- newsReason: ONE short sentence, plain English, scenario/lean language (e.g. "NFP forecast far above previous — a strong number would lift USD and pressure Gold"). Never promise ("will rise"). Never invent numbers not in the calendar.
+- newsBigMove: true if the chosen event is still PENDING (not released) and within the next ~48h; otherwise false.
+- newsEvent: short label like "NFP · Fri 3:30pm" (event name + day + time EXACTLY as shown in the calendar above).
+- newsTime: copy the matching event's normalized UTC timestamp from the calendar data exactly. Never calculate it from the display label, user's timezone, or current time.
+
+MULTI-CHART RULES (apply when two screenshots are attached):
+- The server first reads the timeframe labels with a focused header OCR pass. If that pass cannot read a label, use the timeframe value you returned from the full chart analysis. You MUST copy each visible chart interval into timeframe in image order; never leave it empty or write "Unclear" when the label is readable.
+- Describe chart 1 and chart 2 only; never refer to an unseen or assumed timeframe.
+- Read the directional bias of each chart (bullish / bearish / range).
+- tfStatus = "ALIGNED" if both charts lean the same direction; "CONFLICT" if they disagree (one bullish vs the other bearish, or one strongly trending vs the other reversing).
+- If tfStatus = "CONFLICT": trade MUST be "WAIT", and warnings must state that the two charts disagree.
+- Do not add a timeframe-alignment confidence bonus; the server applies it only after both visible labels are verified.
+- When only one chart is attached: set tfStatus = "SINGLE", tfNote = "".
+
+CRITICAL RULES FOR SIGNAL GENERATION:
+- GENERATE ACTIONABLE SIGNALS: Return BUY/SELL when there is a clear trend, visible chart structure, and confluence of price action
+- Only return WAIT if: (1) setup is genuinely unclear, (2) momentum is exhausted/reversal imminent, (3) price is in a true ranging market
+- For strong trends with higher highs/lows: Return BUY if trend is bullish and structure is clear (breakout or pullback both valid)
+- For strong downtrends with lower lows: Return SELL if trend is bearish and structure is clear (breakout or pullback both valid)
+- Stop Loss must be beyond the nearest valid swing high/low
+- Never place SL inside market noise
+- ENTRY PRICE RULE: extract the latest visible market price from the current-price marker on the screenshot with the lowest readable timeframe. If timeframe labels are unreadable, use IMAGE #1. Return it as screenshotMarketPrice and use the same value for Entry. Never substitute an external/live quote or a support/resistance, pullback, or stop-order trigger price as Entry. A pending trigger belongs only in triggerPrice.
+- If the chart does not show a readable current price, set screenshotMarketPrice and entry to "N/A", trade to WAIT, and explain that the price is unreadable. Never infer or invent the current price.
+- ENTRY TYPE RULE: use BUY STOP or SELL STOP only to describe a separate pending trigger, and put that trigger in triggerPrice. Use IMMEDIATE BUY or IMMEDIATE SELL when the screenshot shows a completed directional close and price remains near the valid setup. The Entry field still remains the screenshotMarketPrice.
+- Avoid entries directly AT support/resistance; better entries are fresh breakouts or pullbacks to key levels
+- Never place SL inside market noise
+- Confidence is a setup-strength score, not a win-rate or profit probability. It must be an integer from 0 to 80; never return more than 80. Use: Strong clear setups = 70-80, Decent setups = 60-69, Ambiguous = 40-59, Unclear = 0-39.
+
+Return the analysis in this exact JSON format:
+{
+  "instrument": "detected pair",
+  "timeframe": "detected TF",
+  "trend": "Bullish/Bearish/Range",
+  "marketStructure": "description",
+  "support": "price level",
+  "resistance": "price level",
+  "trade": "BUY/SELL/WAIT",
+  "entryType": "BUY STOP/SELL STOP/IMMEDIATE BUY/IMMEDIATE SELL/WAITING",
+  "triggerPrice": "price or empty",
+  "screenshotMarketPrice": "visible screenshot price for reference or N/A",
+  "entry": "same as screenshotMarketPrice",
+  "stopLoss": "price",
+  "tp1": "price",
+  "tp2": "price",
+  "tp3": "price",
+  "riskReward": "ratio",
+  "confidence": number,
+  "reasoning": "explanation",
+  "warnings": "risks",
+  "newsHasEvent": true/false,
+      "newsEvent": "short event label with day and time, or empty string",
+  "newsTime": "ISO timestamp for the event in UTC, or empty string",
+  "newsPrediction": "BUY/SELL/NEUTRAL",
+  "newsProbability": number,
+  "newsReason": "one short scenario sentence, or empty string",
+  "newsBigMove": true/false,
+  "tfStatus": "ALIGNED/CONFLICT/SINGLE",
+  "tfNote": "one short sentence, or empty string"
+}`;
+      
+      const parts: any[] = [
+        { text: chartAnalyzerPrompt },
+        { inlineData: { mimeType: image1.mimeType, data: base64Data } }
+      ];
+      if (image2) parts.push({ inlineData: { mimeType: image2.mimeType, data: base64Data2 } });
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-2.5-flash',
+        contents: [{
+          role: 'user',
+          parts
+        }],
+        config: {
+          temperature: 0.3,
+          responseMimeType: 'application/json'
+        }
+      });
+      
+      const analysisText = response.text;
+      let analysis;
+      
+      try {
+        analysis = JSON.parse(analysisText);
+      } catch (e) {
+        // If the analysis provider didn't return pure JSON, extract it
+        const jsonMatch = analysisText.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          analysis = JSON.parse(jsonMatch[0]);
+        } else {
+          analysis = {
+            instrument: "Unknown",
+            timeframe: "Unknown",
+            trend: "Unable to determine",
+            marketStructure: "Analysis failed to parse",
+            support: "N/A",
+            resistance: "N/A",
+            trade: "WAIT",
+            entry: "N/A",
+            stopLoss: "N/A",
+            tp1: "N/A",
+            tp2: "N/A",
+            tp3: "N/A",
+            riskReward: "N/A",
+            confidence: 0,
+            reasoning: analysisText,
+            warnings: "Could not parse structured response"
+          };
+        }
+      }
+      
+      if (analysis && typeof analysis === 'object') {
+        const eventCurrencies = pairCurrencies(normalizePair(String(analysis.instrument || '')));
+        const relevantEvents = getUpcomingHighImpactEvents(calendarEvents, eventCurrencies, tz);
+        const matchedNewsTime = analysis.newsEvent
+          ? matchCalendarEvent(calendarEvents, String(analysis.newsEvent), eventCurrencies, tz)
+          : null;
+        const selectedNewsTime = matchedNewsTime || relevantEvents[0]?.timestamp || null;
+        analysis.newsTime = selectedNewsTime;
+        analysis.newsHasEvent = Boolean(selectedNewsTime);
+        analysis.newsStatus = !isEconomicCalendarAvailable()
+          ? 'UNAVAILABLE'
+          : !analysis.newsHasEvent
+            ? 'NO_HIGH_IMPACT'
+            : matchedNewsTime
+              ? 'HIGH_IMPACT'
+              : 'HIGH_IMPACT_UNASSESSED';
+        if (!analysis.newsHasEvent) {
+          analysis.newsEvent = '';
+          analysis.newsTime = null;
+          analysis.newsReason = '';
+          analysis.newsProbability = undefined;
+          analysis.newsBigMove = false;
+        } else if (!matchedNewsTime) {
+          const nextEvent = relevantEvents[0];
+          analysis.newsEvent = nextEvent.event.title;
+          analysis.newsPrediction = 'NEUTRAL';
+          analysis.newsReason = 'A high-impact event is scheduled for this pair today, but no reliable directional news bias was available.';
+          analysis.newsProbability = undefined;
+          analysis.newsBigMove = new Date(nextEvent.timestamp).getTime() - Date.now() <= 48 * 60 * 60 * 1000;
+        }
+        const pred = String(analysis.newsPrediction || '').toUpperCase();
+        analysis.newsPrediction = pred === 'BUY' || pred === 'SELL' ? pred : 'NEUTRAL';
+        const prob = Number(analysis.newsProbability);
+        analysis.newsProbability = analysis.newsHasEvent && isFinite(prob)
+          ? Math.max(50, Math.min(75, Math.round(prob)))
+          : undefined;
+        analysis.newsBigMove = analysis.newsHasEvent && analysis.newsBigMove === true;
+
+        const screenshotMarketPrice = Number(analysis.screenshotMarketPrice);
+        analysis.screenshotMarketPrice = Number.isFinite(screenshotMarketPrice) && screenshotMarketPrice > 0
+          ? screenshotMarketPrice.toString()
+          : 'N/A';
+
+        analysis.entry = analysis.screenshotMarketPrice;
+
+        const analysisTimeframes = normalizeAnalysisTimeframes(analysis.timeframe);
+        const verifiedImage1 = visibleTimeframes.image1 || analysisTimeframes.image1;
+        const verifiedImage2 = base64Data2 ? visibleTimeframes.image2 || analysisTimeframes.image2 : null;
+        const verifiedTimeframes = new Set([verifiedImage1, verifiedImage2].filter((timeframe): timeframe is string => Boolean(timeframe)));
+        const image1Timeframe = verifiedImage1 || 'Unclear';
+        const image2Timeframe = verifiedImage2 || 'Unclear';
+        analysis.timeframe = base64Data2
+          ? `${image1Timeframe}/${image2Timeframe}`
+          : image1Timeframe;
+        for (const field of ['trend', 'marketStructure', 'reasoning', 'warnings']) {
+          if (typeof analysis[field] === 'string') {
+            analysis[field] = sanitizeUnverifiedTimeframes(analysis[field], verifiedTimeframes)
+              || 'Analysis is limited to what is clearly visible in the uploaded screenshot(s).';
+          }
+        }
+        const modelTfStatus = String(analysis.tfStatus || '').toUpperCase();
+        const bothTimeframesVerified = Boolean(base64Data2 && verifiedImage1 && verifiedImage2);
+        analysis.tfStatus = bothTimeframesVerified && (modelTfStatus === 'ALIGNED' || modelTfStatus === 'CONFLICT')
+          ? modelTfStatus
+          : 'SINGLE';
+        analysis.tfNote = analysis.tfStatus === 'ALIGNED'
+          ? `The ${visibleTimeframes.image1} and ${visibleTimeframes.image2} screenshots show aligned directional structure.`
+          : analysis.tfStatus === 'CONFLICT'
+            ? `The ${visibleTimeframes.image1} and ${visibleTimeframes.image2} screenshots show conflicting directional structure.`
+            : '';
+
+        // Dual-timeframe safety: a conflict always blocks entry, whatever the analysis returns
+        analysis.confidence = Math.min(80, Math.max(0, Number(analysis.confidence) || 0));
+        if (analysis.tfStatus === 'CONFLICT') {
+          if (String(analysis.trade || '').toUpperCase() !== 'WAIT') analysis.trade = 'WAIT';
+          analysis.warnings = `The two timeframes disagree — entry blocked. ${analysis.warnings || ''}`;
+        }
+        if (analysis.confidence < 65 && String(analysis.trade || '').toUpperCase() !== 'WAIT') {
+          analysis.trade = 'WAIT';
+          analysis.warnings = `Confidence below 65 — setup is too weak to publish. ${analysis.warnings || ''}`;
+        }
+        const trade = String(analysis.trade || '').toUpperCase();
+        const entryType = String(analysis.entryType || '').toUpperCase();
+        analysis.entryType = trade === 'BUY'
+          ? (entryType === 'IMMEDIATE BUY' || entryType === 'BUY STOP' ? entryType : 'BUY STOP')
+          : trade === 'SELL'
+            ? (entryType === 'IMMEDIATE SELL' || entryType === 'SELL STOP' ? entryType : 'SELL STOP')
+            : 'WAITING';
+      }
+
+      const direction = String(analysis.trade || '').toUpperCase();
+      const requestedEntryType = String(analysis.entryType || '').toUpperCase();
+      const hasCompletedConfirmation = requestedEntryType === 'IMMEDIATE BUY' || requestedEntryType === 'IMMEDIATE SELL';
+
+      if (direction === 'BUY' || direction === 'SELL') {
+        if (!hasCompletedConfirmation) {
+          analysis.entryType = direction === 'BUY' ? 'BUY STOP' : 'SELL STOP';
+          analysis.status = Number(analysis.confidence) >= 65 ? 'PLANNED' : 'WAITING';
+          analysis.triggerPrice = analysis.triggerPrice || analysis.resistance || analysis.support || '';
+          analysis.warnings = `Waiting for a confirmed directional close beyond the visible breakout/breakdown trigger before entry. ${analysis.warnings || ''}`.trim();
+        }
+      } else {
+        analysis.entryType = 'WAITING';
+        analysis.status = 'WAITING';
+      }
+
+
+      res.json({ success: true, analysis });
+    } catch (e: any) {
+      let errorMessage = 'Failed to analyze chart';
+      
+      if (e.message && e.message.includes('429')) {
+        errorMessage = 'Chart Analyzer is currently experiencing high demand. Please try again in 1 minute.';
+      } else if (e.status === 429) {
+        errorMessage = 'Chart Analyzer is currently experiencing high demand. Please try again in 1 minute.';
+      } else if (e.message) {
+        errorMessage = e.message;
+      }
+
+      res.status(500).json({ error: errorMessage });
+    }
+  });
+
+  // Admin manual signal routes
+  app.post("/api/admin/manual-signal/analyze", requireAdmin, async (req, res) => {
+    try {
+      const { imageBase64, imageBase64_2, pair, timezone } = req.body;
+      if (!imageBase64) return res.status(400).json({ error: 'No image provided' });
+      const normalizedPair = normalizePair(pair);
+      if (!APPROVED_PAIRS.includes(normalizedPair)) return res.status(400).json({ error: `Invalid pair: ${pair || 'missing'}` });
+
+      const analyzerResponse = await fetch(`${req.protocol}://${req.get('host')}/api/chart-analyzer`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}),
+        },
+        body: JSON.stringify({ imageBase64, imageBase64_2, timezone, chartType: normalizedPair }),
+      });
+      const data = await analyzerResponse.json();
+      if (!analyzerResponse.ok || !data.success) {
+        return res.status(analyzerResponse.status || 500).json({ error: data.error || 'Failed to analyze screenshot' });
+      }
+      res.json(data);
+    } catch (e: any) {
+      console.error('[manual-signal/analyze] error:', e);
+      res.status(500).json({ error: e.message || 'Failed to analyze screenshot' });
+    }
+  });
+
+  app.post("/api/admin/manual-signal/send", requireAdmin, async (req, res) => {
+    try {
+      const { pair, analysis } = req.body;
+      if (!pair || !analysis) return res.status(400).json({ error: 'Missing pair or analysis' });
+      const normalizedPair = normalizePair(pair || analysis.instrument);
+      const detectedPair = normalizePair(analysis.instrument);
+      const finalPair = APPROVED_PAIRS.includes(normalizedPair) ? normalizedPair : detectedPair;
+      if (!APPROVED_PAIRS.includes(finalPair)) return res.status(400).json({ error: `Invalid pair: ${pair || analysis.instrument || 'missing'}` });
+
+      const trade = String(analysis.trade || '').toUpperCase();
+      if (trade !== 'BUY' && trade !== 'SELL') {
+        return res.status(400).json({ error: `Cannot send WAIT signal: ${analysis.trade}` });
+      }
+
+      const result = await publishManualSignal(analysis, finalPair);
+      if (!result.ok) return res.status(400).json({ error: result.error });
+      res.json({ success: true, signal: result.signal });
+    } catch (e: any) {
+      console.error('[manual-signal/send] error:', e);
+      res.status(500).json({ error: e.message || 'Failed to publish manual signal' });
+    }
+  });
+
+  // Admin Signal Builder routes
   app.get("/api/admin/signal-builder/drafts", requireAdmin, async (req, res) => {
     try {
       const user = (req as any).user;
@@ -1365,6 +2307,58 @@ async function startServer() {
     }
   });
 
+  app.post("/api/admin/signal-builder/preview", requireAdmin, async (req, res) => {
+    try {
+      const { score, breakdown } = calculateConfidence(req.body);
+      const reason = generateReason(req.body);
+      res.json({ success: true, confidence: score, breakdown, reason });
+    } catch (e: any) {
+      console.error('[signal-builder/preview] error:', e);
+      res.status(500).json({ error: e.message || 'Failed to preview' });
+    }
+  });
+
+  app.post("/api/admin/signal-builder/news-predict", requireAdmin, async (req, res) => {
+    try {
+      const { pair, direction, timezone } = req.body || {};
+      if (!pair || !direction) return res.status(400).json({ error: 'Pair and direction required' });
+      const events = await getEconomicCalendar();
+      const result = await predictNewsFromCalendar(String(pair), String(direction) as 'BUY' | 'SELL', events, timezone ? String(timezone) : undefined);
+      if ('error' in result) return res.status(500).json({ error: result.error });
+      res.json({ success: true, prediction: result });
+    } catch (e: any) {
+      console.error('[signal-builder/news-predict] error:', e);
+      res.status(500).json({ error: e.message || 'News prediction failed' });
+    }
+  });
+
+  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
+
+  app.post("/api/admin/signal-builder/analyze-chart", requireAdmin, upload.single('image'), async (req, res) => {
+    try {
+      if (!req.file) return res.status(400).json({ error: 'Chart image required' });
+      const { pair, timeframe } = req.body || {};
+      const result = await analyzeChartWithGemini(req.file.buffer, pair ? String(pair) : undefined, timeframe ? String(timeframe) : undefined);
+      if ('error' in result) return res.status(500).json({ error: result.error });
+      res.json({ success: true, suggestion: result });
+    } catch (e: any) {
+      console.error('[signal-builder/analyze-chart] error:', e);
+      res.status(500).json({ error: e.message || 'Chart analysis failed' });
+    }
+  });
+
+  app.post("/api/admin/signal-builder/publish", requireAdmin, async (req, res) => {
+    try {
+      const user = (req as any).user;
+      const result = await publishBuiltSignal(req.body, String(user?.email || ''));
+      if (!result.ok) return res.status(400).json({ error: result.error });
+      res.json({ success: true, signal: result.signal });
+    } catch (e: any) {
+      console.error('[signal-builder/publish] error:', e);
+      res.status(500).json({ error: e.message || 'Failed to publish signal' });
+    }
+  });
+
   app.get("/api/admin/signal-builder/history", requireAdmin, async (req, res) => {
     try {
       const result = await listAdminSignals(200);
@@ -1373,38 +2367,6 @@ async function startServer() {
     } catch (e: any) {
       console.error('[signal-builder/history] error:', e);
       res.status(500).json({ error: e.message || 'Failed to load history' });
-    }
-  });
-
-  app.post("/api/admin/copilot-signal/:id/status", requireAdmin, async (req, res) => {
-    try {
-      if (!supabase) return res.status(503).json({ error: "Database unavailable" });
-      const requested = String(req.body?.status || '').toUpperCase();
-      const allowed: Record<string, { status: string; isActive: boolean; result: string | null }> = {
-        'WAITING FOR TRIGGER': { status: 'WAITING_TRIGGER', isActive: true, result: null },
-        'ACTIVE': { status: 'LIVE', isActive: true, result: null },
-        'TP1 HIT': { status: 'TP1_HIT', isActive: true, result: null },
-        'TP2 HIT': { status: 'TP2_HIT', isActive: true, result: null },
-        'TP3 HIT': { status: 'TP3_HIT', isActive: false, result: 'TP3' },
-        'SL HIT': { status: 'STOP_LOSS_HIT', isActive: false, result: 'SL' },
-        'CANCELLED': { status: 'CLOSED', isActive: false, result: 'CANCELLED' },
-        'EXPIRED': { status: 'CLOSED', isActive: false, result: 'EXPIRED' },
-      };
-      const mapped = allowed[requested];
-      if (!mapped) return res.status(400).json({ error: 'Invalid status. Allowed: ' + Object.keys(allowed).join(', ') });
-      const now = new Date().toISOString();
-      const update: any = { status: mapped.status, is_active: mapped.isActive, updated_at: now };
-      if (!mapped.isActive) {
-        update.closed_at = now;
-        update.result = mapped.result;
-      }
-      const { data: updated, error } = await supabase.from('signals').update(update).eq('id', req.params.id).select('*').maybeSingle();
-      if (error) return res.status(500).json({ error: error.message });
-      if (!updated) return res.status(404).json({ error: 'Signal not found' });
-      res.json({ success: true, signal: updated });
-    } catch (e: any) {
-      console.error('[copilot-signal/status] error:', e);
-      res.status(500).json({ error: e.message || 'Failed to update status' });
     }
   });
 
@@ -1646,6 +2608,8 @@ async function startServer() {
       if (updateError) return res.status(500).json({ error: updateError.message });
       if (!updated) return res.status(409).json({ error: "Signal was already closed" });
 
+      const { MANUAL_OVERRIDE_PAIRS } = await import("./server/scanner.js");
+      MANUAL_OVERRIDE_PAIRS.delete(signal.pair);
       const telegramSent = await sendTelegramMessage(
         `⚪ <b>4xFiveAI — SIGNAL CANCELLED</b>\n\n`
         + `Pair: ${signal.pair}\n`
@@ -1669,6 +2633,8 @@ async function startServer() {
         .not("id", "is", null)
         .select("id");
       if (error) return res.status(500).json({ error: error.message });
+      const { MANUAL_OVERRIDE_PAIRS } = await import('./server/scanner.js');
+      MANUAL_OVERRIDE_PAIRS.clear();
       res.json({ success: true, cleared: data?.length || 0 });
     } catch (error: any) {
       res.status(500).json({ error: error?.message || "Failed to clear active signals" });
@@ -1770,11 +2736,6 @@ async function startServer() {
 
   app.listen(Number(PORT), "0.0.0.0", () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
-    if (process.env.STAGING_SAFE_MODE !== 'true') {
-      void ensureAdminUser().catch(error => console.error('[AUTH] Admin bootstrap failed:', error?.message || error));
-      void startExistingSignalTracker().catch(error => console.error('[TRACKER] Existing-signal tracker failed to start:', error?.message || error));
-      startSessionMessaging();
-    }
   });
 }
 

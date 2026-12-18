@@ -1,12 +1,36 @@
 import { useEffect, useState, useMemo } from 'react';
 import { supabase } from '../lib/supabase';
+import { adaptCtraderData, type AdapterOverrides } from '../lib/adaptCtraderData';
 import InstitutionalDashboard from '../components/InstitutionalDashboard';
 import { useAuth } from '../context/AuthContext';
 
 export default function Dashboard() {
   const { isAdmin } = useAuth();
+  const [rawPrices, setRawPrices] = useState<any>(null);
   const [allSignals, setAllSignals] = useState<any[]>([]);
   const [closedSignals, setClosedSignals] = useState<any[]>([]);
+  const [scannerState, setScannerState] = useState<any>({ stats: null, marketStates: [], prices: {} });
+  const [loading, setLoading] = useState(true);
+  const fallbackPrices = {
+    prices: [],
+    cached: true
+  };
+
+  // Fetch prices from /api/prices
+  useEffect(() => {
+    let mounted = true;
+    const fetchPrices = async () => {
+      try {
+        const r = await fetch('/api/prices');
+        if (!r.ok) return;
+        const d = await r.json();
+        if (mounted) setRawPrices(d);
+      } catch {}
+    };
+    fetchPrices();
+    const pi = setInterval(fetchPrices, 5000);
+    return () => { mounted = false; clearInterval(pi); };
+  }, []);
 
   // Fetch signals from Supabase
   useEffect(() => {
@@ -46,9 +70,51 @@ export default function Dashboard() {
     return () => { mounted = false; clearInterval(si); if (ch) supabase!.removeChannel(ch); };
   }, []);
 
+  // Stream scanner state from server SSE
+  useEffect(() => {
+    let timeout: NodeJS.Timeout;
+    const es = new EventSource('/api/stream');
+    
+    // Safety timeout: if SSE doesn't respond in 10s, show dashboard anyway
+    timeout = setTimeout(() => {
+      setLoading(false);
+    }, 3000);
+    
+    es.onmessage = (e) => {
+      try { 
+        setScannerState(p => ({ ...p, ...JSON.parse(e.data) })); 
+        setLoading(false); 
+        clearTimeout(timeout);
+      } catch {}
+    };
+    es.onerror = () => {
+      setLoading(false);
+      clearTimeout(timeout);
+    };
+    return () => { 
+      clearTimeout(timeout);
+      es.close(); 
+    };
+  }, []);
+
+  // Kept in sync with server/scanner.ts APPROVED_PAIRS (9-pair roster:
+  // XAUUSD + 5 forex majors + 3 crypto; Oil excluded, Silver/BNB dropped).
+  // If this list is stale, Today Signal / Recent History silently drop
+  // the new pairs' signals.
+  const PAIRS = [
+    'XAUUSD',
+    'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD',
+    'BTCUSD', 'ETHUSD', 'SOLUSD',
+  ];
+
   const dashboardData = useMemo(() => {
-    const active = allSignals.filter(s => s.is_active !== false && ['LIVE', 'TP1_HIT', 'TP2_HIT'].includes(s.status));
-    const closed = [...closedSignals, ...allSignals.filter(s => s.is_active === false || ['CLOSED', 'TP3_HIT', 'STOP_LOSS_HIT'].includes(s.status))];
+    const safeRawPrices = rawPrices || fallbackPrices;
+
+    const prices = scannerState.prices || {};
+    const marketStates = (scannerState.marketStates || []).filter((s: any) => PAIRS.includes(s.pair));
+
+    const active = allSignals.filter(s => PAIRS.includes(s.pair) && s.is_active !== false && ['LIVE', 'TP1_HIT', 'TP2_HIT'].includes(s.status));
+    const closed = [...closedSignals, ...allSignals.filter(s => PAIRS.includes(s.pair) && (s.is_active === false || ['CLOSED', 'TP3_HIT', 'STOP_LOSS_HIT'].includes(s.status)))];
 
     // Deduplicate by id
     const uniqueClosed = Array.from(new Map(closed.map(s => [s.id, s])).values());
@@ -83,7 +149,7 @@ export default function Dashboard() {
     if (withRR.length > 0) {
       let sum = 0;
       withRR.forEach(s => {
-        const entry = s.entry || 0;
+        const entry = s.entry || prices[s.pair] || 0;
         const risk = Math.abs(entry - s.sl);
         const reward = Math.abs(s.tp1 - entry);
         if (risk > 0) sum += reward / risk;
@@ -111,7 +177,12 @@ export default function Dashboard() {
 
     const activeMapped = active.map(s => {
       const isLong = s.direction === 'BUY' || s.direction === 'LONG' || s.signal === 'BUY';
-      const entry = s.entry_price || s.entry || 0;
+      const entry = s.entry_price || s.entry || prices[s.pair] || 0;
+      const currentPrice = prices[s.pair] || entry;
+      const pips = calcPips(s.pair, entry, currentPrice) * (isLong ? 1 : -1);
+      let status: 'profit' | 'loss' | 'pending' = 'pending';
+      if (pips > 0) status = 'profit';
+      else if (pips < 0) status = 'loss';
       let tier: 'Strong' | 'Good' | 'Valid' = 'Valid';
       const conf = s.aiConfidence ?? s.confidence ?? 0;
       if (conf >= 80) tier = 'Strong';
@@ -126,10 +197,11 @@ export default function Dashboard() {
         tp2: s.tp2 || 0,
         tp3: s.tp3 || undefined,
         confidence: Number(s.aiConfidence ?? s.confidence ?? 0),
-        status: 'pending' as const,
+        status,
         tradeStatus: s.status,
         breakEvenActive: Boolean(s.breakeven_at),
         isAdmin,
+        statusPips: Math.abs(pips),
         tier,
         openedAgo: daysAgo(s.created_at || s.timestamp || ''),
           news: (() => {
@@ -152,7 +224,7 @@ export default function Dashboard() {
     });
 
     const latestSignals = [...allSignals]
-      .filter(s => s.status !== 'REJECTED' && s.tier !== 'Reject')
+      .filter(s => PAIRS.includes(s.pair) && s.status !== 'REJECTED' && s.tier !== 'Reject')
       .sort((a, b) => new Date(b.created_at || b.timestamp || '').getTime() - new Date(a.created_at || a.timestamp || '').getTime())
       .slice(0, 5)
       .map(s => ({
@@ -195,27 +267,54 @@ export default function Dashboard() {
       return { pair: s.pair, direction: isLong ? 'LONG' as const : 'SHORT' as const, entry, exit, result, pips: Number(pips.toFixed(1)), closedAt };
     });
 
-    return {
-      isAdmin,
-      brand: '4xLifeAI',
-      tagline: 'Screenshot analysis beta',
-      stats: {
-        winRate30d,
-        signalsThisMonth: monthSignals,
-        signalsSince: 'Since ' + monthStart.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-        wins: monthWins.length,
-        losses: monthLosses.length,
-        activeCount: activeMapped.length,
-        bullishCount: activeMapped.filter(signal => signal.direction === 'LONG').length,
-        bearishCount: activeMapped.filter(signal => signal.direction === 'SHORT').length,
-        avgRR,
-        totalPipsClosed,
-      },
+    const h = new Date().getUTCHours();
+    let sessionName = 'SYDNEY SESSION';
+    if (h >= 13 && h < 17) sessionName = 'NEW YORK SESSION';
+    else if (h >= 7 && h < 13) sessionName = 'LONDON SESSION';
+    else if (h >= 0 && h < 7) sessionName = 'TOKYO SESSION';
+
+    const d = new Date().getUTCDay();
+    let weekendMode: string | undefined;
+    if (d === 6 || (d === 5 && h >= 22) || (d === 0 && h < 22)) {
+      weekendMode = 'Crypto & Metals only';
+    }
+
+    const overrides: AdapterOverrides = {
       activeSignals: activeMapped,
       recentSignals: latestSignals,
       history: historyMapped,
+      stats: { winRate30d, signalsThisMonth: monthSignals, signalsSince: 'Since ' + monthStart.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }), wins: monthWins.length, losses: monthLosses.length, avgRR, totalPipsClosed },
+      session: sessionName,
+      weekendMode,
     };
-  }, [allSignals, closedSignals, isAdmin]);
+
+    const adapted = adaptCtraderData(safeRawPrices, overrides);
+
+    // Replace inferred trend with real scanner bias
+    adapted.watchlist.forEach(group => {
+      group.items.forEach(item => {
+        const ms = marketStates.find((m: any) => m.pair === item.pair);
+        if (ms?.direction === 'LONG') item.trend = 'BULL';
+        else if (ms?.direction === 'SHORT') item.trend = 'BEAR';
+        else item.trend = 'NEUTRAL';
+      });
+    });
+
+    adapted.clockUtc = new Date().toISOString().slice(11, 19) + ' UTC';
+    return adapted;
+  }, [rawPrices, allSignals, scannerState]);
+
+  if (loading) {
+    return (
+      <div style={{ minHeight: '100vh', background: '#08090b', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <div style={{ textAlign: 'center' }}>
+          <div className="loading-spinner" style={{ width: 36, height: 36, border: '2px solid #1f242c', borderTopColor: '#4fd1e8', borderRadius: '50%', animation: 'spin 0.9s linear infinite', margin: '0 auto 16px' }} />
+          <div style={{ color: '#7c8794', fontSize: 13, fontFamily: "'IBM Plex Mono', monospace" }}>Initializing terminal...</div>
+        </div>
+        <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+      </div>
+    );
+  }
 
   return <InstitutionalDashboard data={dashboardData} />;
 }

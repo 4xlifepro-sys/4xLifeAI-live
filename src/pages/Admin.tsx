@@ -6,7 +6,7 @@ import {
   Send, Award, ShieldAlert, RefreshCw, Check, X, ExternalLink, 
   CircleDollarSign, Database, Play, Activity, LayoutList, Cpu,
   Upload, Image as ImageIcon, TrendingUp, TrendingDown, AlertTriangle,
-  SlidersHorizontal, ClipboardPaste,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useDialog } from '../components/ConfirmDialog';
@@ -44,8 +44,6 @@ interface PayoutRequest {
 const TABS = [
   { id: 'analytics', label: 'ANALYTICS', icon: BarChart2 },
   { id: 'signal-builder', label: 'SIGNAL BUILDER', icon: SlidersHorizontal },
-  { id: 'copilot-signal', label: 'COPILOT SIGNAL', icon: ClipboardPaste },
-  { id: 'strategy-control', label: 'STRATEGY CONTROL', icon: Shield },
   { id: 'users', label: 'USERS', icon: Users },
   { id: 'plans', label: 'PLANS', icon: LayoutList },
   { id: 'payments', label: 'PAYMENTS', icon: CreditCard },
@@ -60,8 +58,6 @@ const TABS = [
 
 import PlansManager from './admin/PlansManager';
 import SignalBuilder from './admin/SignalBuilder';
-import StrategyControl from './admin/StrategyControl';
-import CopilotSignal from './admin/CopilotSignal';
 
 export default function Admin() {
   const dialog = useDialog();
@@ -92,7 +88,8 @@ export default function Admin() {
 
   // Prompts config states
   const [promptsConfig, setPromptsConfig] = useState({
-    coach_system_instruction: ''
+    coach_system_instruction: '',
+    signal_explainer_prompt: ''
   });
   const [isSavingPrompts, setIsSavingPrompts] = useState(false);
   const [promptsStatus, setPromptsStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
@@ -1134,7 +1131,7 @@ export default function Admin() {
         <div className="p-4 sm:p-6 border-b border-[#202735] flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3">
           <div>
             <h2 className="text-xl font-semibold text-white">AI Prompts Configuration</h2>
-            <p className="text-sm text-[#8A95A5] mt-1">Customize the educational 4xLifeAI Coach instruction. Trading decisions are controlled only by the screenshot analysis service.</p>
+            <p className="text-sm text-[#8A95A5] mt-1">Customize the core behavioral instructions of your 4xFiveAI analysis engine.</p>
           </div>
           <button 
             onClick={fetchPrompts}
@@ -1149,7 +1146,7 @@ export default function Admin() {
           {/* AI Coach System Prompt */}
           <div className="space-y-2">
             <label className="block text-sm font-bold text-white tracking-wider uppercase">
-              4xLifeAI Coach System Instruction
+              1. 4xFiveAI Coach System Instruction
             </label>
             <p className="text-xs text-[#8A95A5]">
               This instruction defines the personality, expertise, and behavioral rules of the in-app chatbot coach.
@@ -1162,6 +1159,31 @@ export default function Admin() {
             />
           </div>
 
+          {/* AI Signal Explainer Prompt */}
+          <div className="space-y-2">
+            <label className="block text-sm font-bold text-white tracking-wider uppercase">
+              2. Signal Explainer Prompt Template
+            </label>
+            <p className="text-xs text-[#8A95A5]">
+              This template governs how the background scanner writes its expert multi-sentence signal commentary.
+            </p>
+            <div className="bg-[#0A0D12] p-3 rounded-lg border border-[#202735] mb-2">
+              <span className="text-[10px] font-mono text-[#5D6B80] uppercase tracking-wider block mb-1">Available Dynamic Variables:</span>
+              <div className="flex flex-wrap gap-2 text-[10px] font-mono">
+                <span className="bg-[#11141A] border border-[#202735] text-cyan-400 px-1.5 py-0.5 rounded">{"${signal.pair}"}</span>
+                <span className="bg-[#11141A] border border-[#202735] text-cyan-400 px-1.5 py-0.5 rounded">{"${signal.direction}"}</span>
+                <span className="bg-[#11141A] border border-[#202735] text-cyan-400 px-1.5 py-0.5 rounded">{"${signal.aiConfidence}"}</span>
+                <span className="bg-[#11141A] border border-[#202735] text-cyan-400 px-1.5 py-0.5 rounded">{"${signal.tier}"}</span>
+                <span className="bg-[#11141A] border border-[#202735] text-cyan-400 px-1.5 py-0.5 rounded">{"${signal.qualityLabel}"}</span>
+              </div>
+            </div>
+            <textarea
+              className="w-full h-44 bg-[#0D1017] border border-[#202735] rounded-xl p-4 text-sm text-white font-mono focus:outline-none focus:border-cyan-500/50 resize-y"
+              value={promptsConfig.signal_explainer_prompt}
+              onChange={(e) => setPromptsConfig(prev => ({ ...prev, signal_explainer_prompt: e.target.value }))}
+              placeholder="Enter template with placeholders..."
+            />
+          </div>
 
           {/* Save and Controls block */}
           <div className="flex items-center justify-between pt-4 border-t border-[#202735]">
@@ -1183,15 +1205,16 @@ export default function Admin() {
                 onClick={async () => {
                   const confirmed = await dialog.showConfirm({
                     title: "Reset Prompts",
-                    message: "Reset the AI Coach instruction to its platform default?",
+                    message: "Are you sure you want to reset all AI prompts to platform defaults?",
                     variant: "warning",
                     confirmText: "Reset",
                     cancelText: "Cancel"
                   });
                   if (!confirmed) return;
                   setPromptsConfig({
-                    coach_system_instruction: "You are the 4xLifeAI Coach. Provide concise educational guidance about risk management, position sizing, trading psychology, and market terminology. Do not generate trading signals, choose BUY or SELL, or invent market evidence."
-                  });
+                      coach_system_instruction: "You are the 4xFiveAI Coach, an expert trading assistant. You help users with risk management, position sizing, signal discipline, and trading psychology. Keep responses concise, professional, and directly actionable. Avoid long generic paragraphs.",
+                      signal_explainer_prompt: "You are an expert forex trading assistant. Explain this signal to a user in plain English:\nPair: ${signal.pair}\nDirection: ${signal.direction}\nConfidence Score: ${signal.aiConfidence}%\nStatus: ${signal.tier}\nQuality: ${signal.qualityLabel}\n\nGive a short, punchy 2-3 sentence explanation. No proprietary strategy details, no fluffy intros. Keep it to the point."
+                    });
                 }}
                 className="px-4 py-2 bg-transparent text-[#8A95A5] hover:text-white rounded-lg text-xs font-bold uppercase tracking-wider border border-[#202735] hover:border-[#2A3345] transition-colors"
               >
@@ -1349,8 +1372,6 @@ export default function Admin() {
           <div className="pb-10">
             {activeTab === 'analytics' && renderAnalyticsTab()}
             {activeTab === 'signal-builder' && <SignalBuilder />}
-            {activeTab === 'copilot-signal' && <CopilotSignal />}
-            {activeTab === 'strategy-control' && <StrategyControl />}
             {activeTab === 'users' && renderUsersTab()}
             {activeTab === 'plans' && <PlansManager />}
             {activeTab === 'payments' && renderPaymentsTab()}
@@ -1362,7 +1383,7 @@ export default function Admin() {
             {activeTab === 'limits' && renderLimitsTab()}
             
             {/* Placeholder for un-implemented tabs */}
-            {!['analytics', 'signal-builder', 'copilot-signal', 'strategy-control', 'users', 'plans', 'payments', 'signals', 'referrals', 'tickets', 'history', 'prompts', 'limits'].includes(activeTab) && (
+            {!['analytics', 'signal-builder', 'users', 'plans', 'payments', 'signals', 'referrals', 'tickets', 'history', 'prompts', 'limits'].includes(activeTab) && (
               <div className="bg-[#0D1017] border border-[#202735] rounded-2xl p-12 text-center shadow-sm">
                 <ShieldAlert className="w-12 h-12 text-[#202735] mx-auto mb-4" />
                 <h3 className="text-white text-lg font-bold tracking-widest uppercase mb-2">{TABS.find(t=>t.id === activeTab)?.label} Module</h3>

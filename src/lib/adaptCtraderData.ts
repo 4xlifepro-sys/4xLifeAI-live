@@ -103,7 +103,6 @@ export function adaptCtraderData(raw: RawPricesResponse, overrides: AdapterOverr
     .map((code) => groupsMap.get(code))
     .filter((g): g is NonNullable<typeof g> => !!g);
 
-  const availablePairCount = watchlist.reduce((total, group) => total + group.items.length, 0);
   const activeSignals = overrides.activeSignals ?? [];
   const bullishCount = watchlist.flatMap((g) => g.items).filter((i) => i.trend === "BULL").length;
   const bearishCount = watchlist.flatMap((g) => g.items).filter((i) => i.trend === "BEAR").length;
@@ -125,8 +124,7 @@ export function adaptCtraderData(raw: RawPricesResponse, overrides: AdapterOverr
     brand: "4xFiveAI",
     tagline: "Premium Signal Intelligence",
     session: overrides.session ?? "LIVE SESSION",
-    priceStatus: availablePairCount > 0 ? "available" as const : "unavailable" as const,
-    pairCount: availablePairCount,
+    pairCount: raw.prices.length,
     weekendMode: overrides.weekendMode,
     clockUtc: new Date().toISOString().slice(11, 19) + " UTC",
     stats,
