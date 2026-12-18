@@ -67,6 +67,128 @@ function normalizeVisiblePrice(value: unknown): string | null {
   return Number.isFinite(price) && price > 0 ? normalized : null;
 }
 
+type GeminiAnalysis = Record<string, any>;
+
+class GeminiInvalidJsonError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GeminiInvalidJsonError';
+  }
+}
+
+class GeminiIncompleteResponseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GeminiIncompleteResponseError';
+  }
+}
+
+class GeminiSchemaValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GeminiSchemaValidationError';
+  }
+}
+
+function parseGeminiAnalysisResponse(response: any): GeminiAnalysis {
+  const finishReason = String(response?.candidates?.[0]?.finishReason || '').toUpperCase();
+  if (finishReason === 'MAX_TOKENS') throw new GeminiIncompleteResponseError('Gemini output reached its token limit');
+  const text = typeof response?.text === 'string' ? response.text.trim() : '';
+  if (!text) throw new GeminiIncompleteResponseError('Gemini returned an empty response');
+  let analysis: unknown;
+  try {
+    analysis = JSON.parse(text);
+  } catch {
+    const match = text.match(/\{[\s\S]*\}/);
+    if (!match) throw new GeminiInvalidJsonError('Gemini response did not contain a JSON object');
+    try {
+      analysis = JSON.parse(match[0]);
+    } catch {
+      throw new GeminiInvalidJsonError('Gemini response contained incomplete or invalid JSON');
+    }
+  }
+  if (!analysis || typeof analysis !== 'object' || Array.isArray(analysis)) {
+    throw new GeminiSchemaValidationError('Gemini response was not a JSON object');
+  }
+  const result = analysis as GeminiAnalysis;
+  const requiredFields = [
+    'instrument', 'timeframe', 'trend', 'marketStructure', 'support', 'resistance', 'trade', 'entryType',
+    'triggerPrice', 'screenshotMarketPrice', 'entry', 'stopLoss', 'tp1', 'tp2', 'tp3', 'riskReward', 'confidence',
+    'reasoning', 'warnings', 'newsHasEvent', 'newsEvent', 'newsTime', 'newsPrediction', 'newsProbability',
+    'newsReason', 'newsBigMove', 'tfStatus', 'tfNote',
+  ];
+  if (requiredFields.some((field) => !(field in result))) {
+    throw new GeminiSchemaValidationError('Gemini response omitted required analysis fields');
+  }
+  return result;
+}
+
+function isRetryableGeminiResponseError(error: unknown): boolean {
+  return error instanceof GeminiInvalidJsonError
+    || error instanceof GeminiIncompleteResponseError
+    || error instanceof GeminiSchemaValidationError;
+}
+
+export async function generateLegacyChartAnalysis(ai: any, parts: any[]): Promise<GeminiAnalysis> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const requestParts = attempt === 0
+      ? parts
+      : parts.map((part, index) => index === 0 && typeof part?.text === 'string'
+        ? { ...part, text: `${part.text}\n\nRETRY: Return one complete compact JSON object only with exactly these keys: instrument, timeframe, trend, marketStructure, support, resistance, trade, entryType, triggerPrice, screenshotMarketPrice, entry, stopLoss, tp1, tp2, tp3, riskReward, confidence, reasoning, warnings, newsHasEvent, newsEvent, newsTime, newsPrediction, newsProbability, newsReason, newsBigMove, tfStatus, tfNote. Use empty strings for unavailable optional text and null for unavailable numeric values. Do not omit keys or truncate. Preserve the same chart evidence and decision.` }
+        : part);
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents: [{ role: 'user', parts: requestParts }],
+      config: {
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+        maxOutputTokens: attempt === 0 ? 8192 : 16384,
+      },
+    });
+    try {
+      return parseGeminiAnalysisResponse(response);
+    } catch (error) {
+      if (attempt === 0 && isRetryableGeminiResponseError(error)) continue;
+      throw error;
+    }
+  }
+  throw new GeminiIncompleteResponseError('Gemini did not return a complete response after retry');
+}
+
+export function classifyLegacyGeminiFailure(error: unknown): { code: string; status: number; providerStatus: number | null } {
+  const failure = error && typeof error === 'object' ? error as { name?: unknown; status?: unknown; message?: unknown } : {};
+  const message = typeof failure.message === 'string' ? failure.message : '';
+  const providerStatus = typeof failure.status === 'number'
+    ? failure.status
+    : Number(message.match(/(?:HTTP|status(?: code)?)\s*[:=]?\s*(\d{3})/i)?.[1]) || null;
+  if (failure.name === 'GeminiIncompleteResponseError') return { code: 'GEMINI_OUTPUT_INCOMPLETE', status: 502, providerStatus };
+  if (failure.name === 'GeminiInvalidJsonError') return { code: 'GEMINI_INVALID_JSON', status: 502, providerStatus };
+  if (failure.name === 'GeminiSchemaValidationError' || (providerStatus === 400 && /schema|structured output|invalid argument/i.test(message))) {
+    return { code: 'GEMINI_SCHEMA_REJECTED', status: 502, providerStatus };
+  }
+  if (failure.name === 'GeminiTimeoutError' || /timeout|timed out|deadline exceeded/i.test(message)) return { code: 'GEMINI_TIMEOUT', status: 504, providerStatus };
+  if (providerStatus === 429 || /quota|rate.?limit|resource exhausted/i.test(message)) return { code: 'GEMINI_QUOTA_EXCEEDED', status: 503, providerStatus };
+  if (providerStatus === 401 || providerStatus === 403 || /api.?key.*(invalid|not valid)|invalid.*api.?key|api_key_invalid/i.test(message)) {
+    return { code: 'GEMINI_KEY_REJECTED', status: 503, providerStatus };
+  }
+  if (providerStatus === 404) return { code: 'GEMINI_MODEL_NOT_FOUND', status: 502, providerStatus };
+  if (providerStatus !== null && providerStatus >= 500) return { code: 'GEMINI_PROVIDER_ERROR', status: 502, providerStatus };
+  if (/econnreset|econnrefused|enotfound|network/i.test(message)) return { code: 'GEMINI_NETWORK_ERROR', status: 502, providerStatus };
+  return { code: 'GEMINI_REQUEST_FAILED', status: 502, providerStatus };
+}
+
+function safeLegacyGeminiMessage(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null;
+  const message = (error as { message?: unknown }).message;
+  if (typeof message !== 'string' || !message.trim()) return null;
+  return message
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[REDACTED]')
+    .replace(/\b(api[_ -]?key|access[_ -]?token|authorization|secret|password)\b\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]')
+    .replace(/\bBearer\s+[^\s]+/gi, 'Bearer [REDACTED]')
+    .replace(/data:image\/[^;]+;base64,[A-Za-z0-9+/=]+/gi, '[IMAGE_DATA]')
+    .slice(0, 240);
+}
+
 function timeframeMinutes(value: string | null): number | null {
   const match = String(value || '').match(/^(\d+)(MO|M|H|D|W)$/);
   if (!match) return null;
@@ -113,7 +235,14 @@ async function readVisibleChartHeaderData(ai: any, image1: ChartImage, image2: C
       image1Close: normalizeVisiblePrice(result.image1?.close),
       image2Close: image2 ? normalizeVisiblePrice(result.image2?.close) : null,
     };
-  } catch {
+  } catch (error) {
+    const failure = classifyLegacyGeminiFailure(error);
+    console.error('[chart-analyzer] header OCR failed', {
+      code: failure.code,
+      providerStatus: failure.providerStatus,
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+      providerMessage: safeLegacyGeminiMessage(error),
+    });
     return { image1: null, image2: null, image1Close: null, image2Close: null };
   }
 }
@@ -272,7 +401,10 @@ function normalizePair(value: unknown): string {
 
 export function registerLegacyChartAnalyzerRoute(app: Express, requireAuth: RequestHandler, ai: GoogleGenAI | null): void {
   app.post("/api/chart-analyzer", requireAuth, async (req, res) => {
-    if (!ai) return res.status(503).json({ success: false, error: 'Chart analysis is temporarily unavailable.' });
+    if (!ai) {
+      console.error('[chart-analyzer] provider unavailable', { code: 'GEMINI_KEY_MISSING', model: 'gemini-2.5-flash' });
+      return res.status(503).json({ success: false, code: 'GEMINI_KEY_MISSING', error: 'Chart analysis is temporarily unavailable.' });
+    }
     try {
       const { imageBase64, chartType, imageBase64_2, timezone, timeframeImageBase64, timeframeImageBase64_2 } = req.body;
       
@@ -404,49 +536,7 @@ Return the analysis in this exact JSON format:
       ];
       if (image2) parts.push({ inlineData: { mimeType: image2.mimeType, data: base64Data2 } });
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: [{
-          role: 'user',
-          parts
-        }],
-        config: {
-          temperature: 0.3,
-          responseMimeType: 'application/json'
-        }
-      });
-      
-      const analysisText = response.text;
-      let analysis;
-      
-      try {
-        analysis = JSON.parse(analysisText);
-      } catch (e) {
-        // If the analysis provider didn't return pure JSON, extract it
-        const jsonMatch = analysisText.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          analysis = JSON.parse(jsonMatch[0]);
-        } else {
-          analysis = {
-            instrument: "Unknown",
-            timeframe: "Unknown",
-            trend: "Unable to determine",
-            marketStructure: "Analysis failed to parse",
-            support: "N/A",
-            resistance: "N/A",
-            trade: "WAIT",
-            entry: "N/A",
-            stopLoss: "N/A",
-            tp1: "N/A",
-            tp2: "N/A",
-            tp3: "N/A",
-            riskReward: "N/A",
-            confidence: 0,
-            reasoning: analysisText,
-            warnings: "Could not parse structured response"
-          };
-        }
-      }
+      const analysis = await generateLegacyChartAnalysis(ai, parts);
       
       if (analysis && typeof analysis === 'object') {
         const eventCurrencies = pairCurrencies(normalizePair(String(analysis.instrument || '')));
@@ -602,18 +692,22 @@ Return the analysis in this exact JSON format:
 
 
       res.json({ success: true, analysis });
-    } catch (e: any) {
-      let errorMessage = 'Failed to analyze chart';
-      
-      if (e.message && e.message.includes('429')) {
-        errorMessage = 'Chart Analyzer is currently experiencing high demand. Please try again in 1 minute.';
-      } else if (e.status === 429) {
-        errorMessage = 'Chart Analyzer is currently experiencing high demand. Please try again in 1 minute.';
-      } else if (e.message) {
-        errorMessage = e.message;
-      }
-
-      res.status(500).json({ error: errorMessage });
+    } catch (error) {
+      const failure = classifyLegacyGeminiFailure(error);
+      const errorName = error instanceof Error ? error.name.slice(0, 60) : 'UnknownError';
+      console.error('[chart-analyzer] analysis request failed', {
+        code: failure.code,
+        providerStatus: failure.providerStatus,
+        errorName,
+        providerMessage: safeLegacyGeminiMessage(error),
+        model: 'gemini-2.5-flash',
+        retryAttempts: ['GeminiInvalidJsonError', 'GeminiIncompleteResponseError', 'GeminiSchemaValidationError'].includes(errorName) ? 1 : 0,
+      });
+      return res.status(failure.status).json({
+        success: false,
+        code: failure.code,
+        error: 'Chart analysis is temporarily unavailable. Please try again later.',
+      });
     }
   });
 }
