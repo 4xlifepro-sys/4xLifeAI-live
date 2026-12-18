@@ -1736,7 +1736,13 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    app.use(express.static(distPath, {
+      setHeaders: (res, filePath) => {
+        if (path.extname(filePath) === '.html' || path.basename(filePath) === 'sw.js') {
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        }
+      },
+    }));
 
     const injectSupabaseConfig = (html: string) => {
       let url = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').replace(/^["']|["']$/g, '').trim();
@@ -1756,6 +1762,7 @@ async function startServer() {
           console.error('Failed to read index.html:', err);
           return res.status(500).send('Server error');
         }
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
         res.send(injectSupabaseConfig(html));
       });
     });
