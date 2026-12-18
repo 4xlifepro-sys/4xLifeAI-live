@@ -4,6 +4,9 @@ import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
+import { formatSignalPrice, getOrderLabel } from '../lib/chartAnalyzerDisplay';
+import { useAuth } from '../context/AuthContext';
+import ChartAnalyzerResultCard from '../components/ChartAnalyzerResultCard';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -67,44 +70,6 @@ function isAnalysisResult(value: unknown): value is AnalysisResult {
 }
 
 
-const ENTRY_CANDLE_MINUTES = 15;
-
-function formatPrice(price: number | null | undefined): string | null {
-  return typeof price === 'number' && Number.isFinite(price)
-    ? price.toLocaleString('en-US', { maximumFractionDigits: 8 })
-    : null;
-}
-
-function formatExpiry(candles: number | null): string | null {
-  if (candles === null || !Number.isFinite(candles) || candles <= 0) return null;
-  const totalMinutes = candles * ENTRY_CANDLE_MINUTES;
-  if (totalMinutes % 60 === 0) {
-    const hours = totalMinutes / 60;
-    return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
-  }
-  return `${totalMinutes} minutes`;
-}
-
-function orderLabel(orderType: AnalysisResult['order_type']): string | null {
-  if (!orderType) return null;
-  return orderType === 'market' ? 'Market order' : 'Limit order';
-}
-
-function summaryText(result: AnalysisResult): string {
-  const bias = result.bias_1h === 'unclear' ? 'unclear' : result.bias_1h;
-  const structure = result.structure_15m.replace(/^15m\s+/i, '').split(/[.:;]/)[0].trim() || 'unclear';
-  const reason = result.reason.replace(/^NO TRADE[.:]?\s*/i, '').split(/[.!?]\s/)[0].trim();
-  const shortReason = reason.length > 100 ? `${reason.slice(0, 97).trimEnd()}…` : reason;
-  return `1H ${bias} bias, 15M ${structure}. ${shortReason || (result.decision === 'NO_TRADE' ? 'Wait for a clearer setup.' : 'This idea passed the current checks.')}`;
-}
-
-function managementText(style: AnalysisResult['management_style']): string {
-  if (style === 'A') return 'At TP1: close 50%, move the remaining stop to entry. Take the rest at TP2; never widen the stop.';
-  if (style === 'B') return 'Do not move the stop to breakeven at TP1. Never widen the stop.';
-  if (style === 'C') return 'Manage toward the visible TP1, TP2 and TP3 levels. Never widen the stop.';
-  return 'TP1 is the target. Never widen the stop.';
-}
-
 const ANALYSIS_STEPS = [
   'Sending both screenshots together...',
   'Reading visible labels and prices...',
@@ -113,6 +78,7 @@ const ANALYSIS_STEPS = [
 ];
 
 export default function ChartAnalyzer() {
+  const { isAdmin } = useAuth();
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [selectedFileName, setSelectedFileName] = useState<string>('');
   const [selectedImage2, setSelectedImage2] = useState<string | null>(null);
@@ -287,10 +253,10 @@ export default function ChartAnalyzer() {
     if (!result || result.decision === 'NO_TRADE') return;
     const text = [
       `${result.symbol} · ${result.decision} · 1H bias + 15M entry`,
-      `Order: ${orderLabel(result.order_type)}`,
-      `Entry: ${result.entry}`,
-      `Stop Loss: ${result.stop_loss}`,
-      ...result.take_profits.map(target => `${target.label}: ${target.price} (${target.risk_reward.toFixed(2)}R)`),
+      `Order: ${getOrderLabel(result.order_type)}`,
+      `Entry: ${formatSignalPrice(result.symbol, result.entry)}`,
+      `Stop Loss: ${formatSignalPrice(result.symbol, result.stop_loss)}`,
+      ...result.take_profits.map(target => `${target.label}: ${formatSignalPrice(result.symbol, target.price)} (${target.risk_reward.toFixed(2)}R)`),
       `Confidence: ${result.confidence}`,
       `Invalidation: ${result.invalidation}`,
       `Idea timestamp: ${new Date(result.generated_at).toLocaleString()}`,
@@ -488,138 +454,22 @@ export default function ChartAnalyzer() {
 
         {/* Results */}
         {result && !isAnalyzing && (
-          <div ref={resultRef} className="space-y-5 scroll-mt-20 sm:scroll-mt-24" aria-live="polite">
-            <section className={cn(
-              'overflow-hidden rounded-2xl border bg-[#0b1220]/95 shadow-[0_24px_70px_rgba(0,0,0,0.4)] backdrop-blur-sm',
-              result.decision === 'BUY' ? 'border-emerald-400/40' : result.decision === 'SELL' ? 'border-rose-400/40' : 'border-amber-300/40'
-            )}>
-              <div className="border-b border-white/10 px-4 py-4 sm:px-7 sm:py-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <h2 className="truncate text-xl font-black tracking-tight text-white sm:text-2xl">{result.symbol || 'Instrument unclear'}</h2>
-                    <p className="mt-1 text-xs font-medium text-slate-400 sm:text-sm">1H bias + 15M entry</p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="rounded-md border border-cyan-300/30 bg-cyan-300/10 px-2 py-1 text-[10px] font-extrabold tracking-[0.16em] text-cyan-200">BETA</span>
-                    {analysisContextOnly && <span className="rounded-md border border-amber-300/30 bg-amber-300/10 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-amber-200">Context only</span>}
-                  </div>
-                </div>
-                <p className="mt-3 text-xs text-slate-500">{new Date(result.generated_at).toLocaleString()}</p>
-              </div>
-
-              <div className={cn(
-                'px-4 py-5 sm:px-7 sm:py-7',
-                result.decision === 'BUY' ? 'bg-emerald-500/[0.07]' : result.decision === 'SELL' ? 'bg-rose-500/[0.07]' : 'bg-amber-400/[0.06]'
-              )}>
-                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="min-w-0">
-                    <div className={cn(
-                      'inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-lg font-black tracking-wide sm:text-xl',
-                      result.decision === 'BUY' ? 'bg-emerald-300 text-emerald-950' : result.decision === 'SELL' ? 'bg-rose-300 text-rose-950' : 'bg-amber-200 text-amber-950'
-                    )}>
-                      {result.decision === 'NO_TRADE' ? 'NO CLEAN SETUP' : result.decision}
-                    </div>
-                    {result.decision !== 'NO_TRADE' && orderLabel(result.order_type) && <p className="mt-2 text-sm font-semibold capitalize text-slate-300">{orderLabel(result.order_type)}</p>}
-                  </div>
-                  {formatPrice(result.current_price) && <div className="sm:text-right">
-                    <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">Current price</p>
-                    <p className="mt-1 font-mono text-3xl font-bold tracking-tight text-white sm:text-4xl">{formatPrice(result.current_price)}</p>
-                  </div>}
-                </div>
-                <p className="mt-4 border-t border-white/10 pt-3 text-sm leading-relaxed text-slate-300">
-                  {summaryText(result)}
-                </p>
-                {result.confidence && <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-slate-400">{result.confidence} confidence</p>}
-              </div>
-
-              {result.decision === 'NO_TRADE' ? (
-                <div className="space-y-5 p-4 sm:p-7">
-                  <section className="rounded-xl border border-amber-200/20 bg-amber-200/[0.04] p-4 sm:p-5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-sm font-bold text-white">Watch plan</h3>
-                      <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-amber-200">Ideas only · not signals</span>
-                    </div>
-                    <ul className="mt-3 space-y-2 text-sm leading-relaxed text-slate-300">
-                      {result.support_resistance.support !== null && <li><span className="font-semibold text-emerald-200">If/then idea:</span> If price reacts near support at {formatPrice(result.support_resistance.support)}, wait for confirmation before considering a setup.</li>}
-                      {result.support_resistance.resistance !== null && <li><span className="font-semibold text-rose-200">If/then idea:</span> If price rejects near resistance at {formatPrice(result.support_resistance.resistance)}, wait for confirmation before considering a setup.</li>}
-                      {result.support_resistance.support === null && result.support_resistance.resistance === null && <li>No visible support or resistance level is available for a watch idea.</li>}
-                    </ul>
-                  </section>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    {result.support_resistance.support !== null && <div className="rounded-xl border border-slate-700/70 bg-slate-950/60 p-3 sm:p-4"><p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Support</p><p className="mt-1 font-mono text-base font-bold text-white sm:text-lg">{formatPrice(result.support_resistance.support)}</p></div>}
-                    {result.support_resistance.resistance !== null && <div className="rounded-xl border border-slate-700/70 bg-slate-950/60 p-3 sm:p-4"><p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Resistance</p><p className="mt-1 font-mono text-base font-bold text-white sm:text-lg">{formatPrice(result.support_resistance.resistance)}</p></div>}
-                  </div>
-
-                  {typeof result.confidence_score === 'number' && Number.isFinite(result.confidence_score) && <section className="rounded-xl border border-slate-700/70 bg-slate-950/50 p-4">
-                    <div className="flex items-center justify-between text-xs font-semibold text-slate-300"><span>Confidence</span><span>{Math.max(0, Math.min(80, result.confidence_score))}/80</span></div>
-                    <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-800"><div className="h-full rounded-full bg-cyan-300" style={{ width: `${Math.max(0, Math.min(80, result.confidence_score)) / 80 * 100}%` }} /></div>
-                  </section>}
-                </div>
-              ) : (
-                <div className="space-y-5 p-4 sm:p-7">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {result.entry !== null && <div className="rounded-xl border border-cyan-300/20 bg-cyan-300/[0.04] p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-cyan-200">Entry</p><p className="mt-1 font-mono text-xl font-bold text-white">{formatPrice(result.entry)}</p><p className="mt-1 text-xs capitalize text-slate-400">{orderLabel(result.order_type)}</p></div>}
-                    {result.stop_loss !== null && <div className="rounded-xl border border-rose-300/20 bg-rose-300/[0.04] p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-rose-200">Stop Loss</p><p className="mt-1 font-mono text-xl font-bold text-white">{formatPrice(result.stop_loss)}</p>{result.stop_distance !== null && result.distance_unit && <p className="mt-1 text-xs text-slate-400">{result.stop_distance.toFixed(1)} {result.distance_unit} · 1.00R risk</p>}</div>}
-                    {result.take_profits.filter(target => target.label === 'TP1' || target.label === 'TP2').map(target => <div key={target.label} className="rounded-xl border border-emerald-300/20 bg-emerald-300/[0.04] p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-200">{target.label}</p><p className="mt-1 font-mono text-xl font-bold text-white">{formatPrice(target.price)}</p><p className="mt-1 text-xs text-slate-400">{target.distance.toFixed(1)} {target.distance_unit} · {target.risk_reward.toFixed(2)}R</p></div>)}
-                  </div>
-
-                  <p className="rounded-lg border border-slate-700/70 bg-slate-950/50 p-3 text-sm text-slate-300">{managementText(result.management_style)}</p>
-                  {formatExpiry(result.expiry_candles) && <p className="rounded-lg border border-amber-300/20 bg-amber-300/[0.04] p-3 text-sm text-amber-100">Expires after {formatExpiry(result.expiry_candles)} if not filled. Cancel sooner if the setup is invalidated.</p>}
-
-                  {result.rationale.length > 0 && <section className="rounded-xl border border-slate-700/70 bg-slate-950/45 p-4">
-                    <h3 className="text-sm font-bold text-white">Why</h3>
-                    <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm leading-relaxed text-slate-300">{result.rationale.slice(0, 3).map((item, index) => <li key={index}>{item}</li>)}</ul>
-                  </section>}
-                  {result.invalidation && <p className="rounded-lg border border-rose-300/20 bg-rose-300/[0.04] p-3 text-sm text-slate-200"><span className="font-semibold text-rose-200">Invalidation:</span> {result.invalidation}</p>}
-
-                  <section className="rounded-xl border border-slate-700/70 bg-slate-950/50 p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-bold text-white">Position size</h3><span className="text-[10px] text-slate-500">Estimate only</span></div>
-                    {!positionSizeSupported ? <p className="mt-2 text-sm text-slate-400">Position-size estimate unavailable for this pair.</p> : <>
-                      <p className="mt-2 text-xs leading-relaxed text-slate-400">Confirm your broker’s contract size and account currency before using this estimate.</p>
-                      <div className="mt-3 grid grid-cols-2 gap-3">
-                        <label className="text-xs font-semibold text-slate-300">Balance<input aria-label="Account balance" type="number" min="0" step="any" value={accountBalance} onChange={event => setAccountBalance(event.target.value)} placeholder="e.g. 1000" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2.5 text-sm text-white outline-none focus:border-cyan-400" /></label>
-                        <label className="text-xs font-semibold text-slate-300">Risk %<input aria-label="Risk percentage" type="number" min="0.01" max="100" step="0.1" value={riskPercent} onChange={event => setRiskPercent(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2.5 text-sm text-white outline-none focus:border-cyan-400" /></label>
-                      </div>
-                      <p className="mt-3 text-sm text-slate-300">Risk budget: <span className="font-bold text-white">{Number.isFinite(riskBudget) && riskBudget > 0 ? riskBudget.toFixed(2) : '—'}</span></p>
-                      <p className="mt-1 text-sm text-slate-300">Estimated size: <span className="font-bold text-cyan-200">{estimatedLots === null ? 'Enter balance and risk' : `${estimatedLots.toFixed(3)} lots`}</span></p>
-                      <p className="mt-2 text-[11px] leading-relaxed text-slate-500">USD account and standard contract assumptions; this is not an order instruction.</p>
-                    </>}
-                  </section>
-
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                    <button onClick={handleCopySignal} className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-300 px-5 py-3.5 text-sm font-extrabold text-slate-950 transition hover:bg-cyan-200 sm:w-auto">
-                      {copyStatus === 'copied' ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                      {copyStatus === 'copied' ? 'Signal copied' : 'Copy signal'}
-                    </button>
-                    {copyStatus === 'failed' && <span role="status" className="text-xs text-rose-300">Clipboard access failed. Copy the levels manually.</span>}
-                  </div>
-                </div>
-              )}
-
-              <details className="border-t border-white/10 bg-black/10 px-4 py-3 sm:px-7">
-                <summary className="cursor-pointer list-none text-sm font-semibold text-slate-300 marker:hidden">Details</summary><span className="ml-1 text-xs text-slate-500">Warnings, evidence and raw reasons</span>
-                <div className="mt-4 space-y-4 text-xs leading-relaxed text-slate-400">
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <p><span className="text-slate-500">Bias:</span> {result.bias_1h}</p>
-                    <p><span className="text-slate-500">Entry structure:</span> {result.structure_15m}</p>
-                    {result.support_resistance.support !== null && <p><span className="text-slate-500">Nearest support:</span> {formatPrice(result.support_resistance.support)}{result.support_resistance.support_source ? ` (${result.support_resistance.support_source})` : ''}</p>}
-                    {result.support_resistance.resistance !== null && <p><span className="text-slate-500">Nearest resistance:</span> {formatPrice(result.support_resistance.resistance)}{result.support_resistance.resistance_source ? ` (${result.support_resistance.resistance_source})` : ''}</p>}
-                    {result.current_price !== null && <p><span className="text-slate-500">Visible current price:</span> {formatPrice(result.current_price)}</p>}
-                    {result.support_resistance.support !== null && <p><span className="text-slate-500">Support source:</span> {result.support_resistance.support_source || 'Not provided'}</p>}
-                    {result.support_resistance.resistance !== null && <p><span className="text-slate-500">Resistance source:</span> {result.support_resistance.resistance_source || 'Not provided'}</p>}
-                    <p><span className="text-slate-500">Screenshot uploaded:</span> {result.screenshot_time ? new Date(result.screenshot_time).toLocaleString() : 'Unavailable'}</p>
-                    <p><span className="text-slate-500">Strategy version:</span> {result.strategy_version}</p>
-                    {result.log_id === null && <p className="text-amber-300">This analysis was not added to history.</p>}
-                  </div>
-                  <p><span className="text-slate-500">Decision reason:</span> {result.reason}</p>
-                  {result.what_would_make_this_a_trade && <p><span className="text-slate-500">What would make this a trade:</span> {result.what_would_make_this_a_trade}</p>}
-                  {result.rationale.length > 0 && <div><p className="mb-1 text-slate-500">Raw reasons</p><ul className="list-disc space-y-1 pl-4">{result.rationale.map((item, index) => <li key={`reason-${index}`}>{item}</li>)}</ul></div>}
-                  {result.warnings.length > 0 && <div><p className="mb-1 text-slate-500">Warnings</p><ul className="list-disc space-y-1 pl-4">{result.warnings.map((item, index) => <li key={`warning-${index}`}>{item}</li>)}</ul></div>}
-                </div>
-              </details>
-            </section>
-            <p className="px-1 text-center text-[11px] leading-relaxed text-slate-500">Educational analysis from screenshots only. No live price, news or volume checked. Not financial advice. Trading carries risk of loss.</p>
+          <div ref={resultRef} className="scroll-mt-20 sm:scroll-mt-24" aria-live="polite">
+            <ChartAnalyzerResultCard
+              result={{ ...result, log_id: result.log_id }}
+              contextOnly={analysisContextOnly || result.warnings.some(warning => /context only|screenshot is old|old screenshot/i.test(warning))}
+              isAdmin={isAdmin}
+              publishAvailable={false}
+              copyStatus={copyStatus}
+              accountBalance={accountBalance}
+              riskPercent={riskPercent}
+              riskBudget={riskBudget}
+              estimatedLots={estimatedLots}
+              positionSizeSupported={positionSizeSupported}
+              onCopySignal={handleCopySignal}
+              onAccountBalanceChange={setAccountBalance}
+              onRiskPercentChange={setRiskPercent}
+            />
           </div>
         )}
 

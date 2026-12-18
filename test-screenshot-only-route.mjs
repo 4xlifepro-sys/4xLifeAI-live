@@ -606,15 +606,17 @@ test('statistics stay non-promotional until 50 completed R outcomes', () => {
   assert.equal('public_claims_allowed' in summary, false);
 });
 
-test('Chart Analyzer UI shows Strategy v0.1 and no WAIT/legacy result fields', () => {
+test('Chart Analyzer renders the legacy signal card with Strategy v0.1 data and no WAIT fallback', () => {
   const source = readFileSync(new URL('./src/pages/ChartAnalyzer.tsx', import.meta.url), 'utf8');
+  const resultCard = readFileSync(new URL('./src/components/ChartAnalyzerResultCard.tsx', import.meta.url), 'utf8');
   assert.match(source, /strategy_version/);
   assert.match(source, /1H context screenshot/);
   assert.match(source, /15M entry screenshot/);
   assert.match(source, /NO_TRADE/);
-  assert.match(source, /What would make this a trade/);
-  assert.match(source, /Nearest support/);
-  assert.match(source, /<summary[^>]*>Details<\/summary>/);
+  assert.match(resultCard, /what_would_make_this_a_trade/);
+  assert.match(resultCard, /Analysis Reasoning/);
+  assert.match(resultCard, /Important Warnings/);
+  assert.match(resultCard, /<details/);
   assert.match(source, /Screenshot taken just now/);
   assert.match(source, /Strategy v0\.1 log/);
   assert.doesNotMatch(source, /\bWAIT\b|timeframe_alignment|direction: 'BUY'|result\.direction|result\.(?:news|calendar)|trend_bias/);
