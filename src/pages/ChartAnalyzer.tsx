@@ -10,6 +10,12 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+function isRealPrice(value: string | undefined): boolean {
+  const normalized = String(value ?? '').trim().replace(/,/g, '');
+  if (!normalized || /^(n\/?a|unavailable|null|undefined)$/i.test(normalized)) return false;
+  return Number.isFinite(Number(normalized));
+}
+
 function createTimeframeHeaderCrop(dataUrl: string): Promise<string> {
   return new Promise((resolve) => {
     const image = new Image();
@@ -72,7 +78,7 @@ const ANALYSIS_STEPS = [
   'Evaluating momentum indicators...',
   'Calculating optimal risk levels...',
   'Generating professional trade setup...',
-  'Finalizing institutional-grade analysis...'
+  'Finalizing AI chart analysis from your screenshots...'
 ];
 
 export default function ChartAnalyzer() {
@@ -317,7 +323,7 @@ export default function ChartAnalyzer() {
               <h1 className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-400">
                 Professional Chart Scanner
               </h1>
-              <p className="text-sm text-slate-400 mt-0.5">Real-time institutional-grade price action analysis</p>
+              <p className="text-sm text-slate-400 mt-0.5">AI chart analysis from your screenshots</p>
             </div>
           </div>
           <div className="flex items-center gap-4 text-xs mt-4 flex-wrap">
@@ -492,7 +498,7 @@ export default function ChartAnalyzer() {
                 </div>
               </div>
               <div className="text-right">
-                <p className="text-xs font-bold uppercase tracking-widest text-slate-400">Confidence Score</p>
+                <p className="text-xs font-bold uppercase tracking-widest text-slate-400">Setup Strength</p>
                 <p className={cn("text-4xl font-black", getConfidenceColor(result.confidence))}>
                   {result.confidence}%
                 </p>
@@ -576,7 +582,7 @@ export default function ChartAnalyzer() {
               </p>
               <p className="text-xs text-slate-500">Entry uses the visible current-price marker from the lowest-timeframe screenshot. Screenshot price: {result.screenshotMarketPrice || 'Unavailable'}.</p>
 
-              {result.trade.toUpperCase() === 'WAIT' && (
+              {result.trade.toUpperCase() === 'WAIT' && isRealPrice(result.entry) && isRealPrice(result.stopLoss) && isRealPrice(result.tp1) && (
                 <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl p-3 flex items-start gap-2.5">
                   <span className="text-base leading-none mt-0.5">⏸️</span>
                   <p className="text-xs sm:text-sm text-amber-200 leading-relaxed">
@@ -589,9 +595,9 @@ export default function ChartAnalyzer() {
                 {[
                   { label: 'Entry (Chart)', value: result.entry, color: 'text-white', bg: 'bg-slate-700/50' },
                   { label: 'Stop Loss', value: result.stopLoss, color: 'text-red-400', bg: 'bg-red-500/10' },
-                  { label: 'TP1 (1R)', value: result.tp1, color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
-                  { label: 'TP2 (2R)', value: result.tp2, color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
-                  { label: 'TP3 (3R)', value: result.tp3, color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
+                  { label: 'TP1', value: result.tp1, rr: result.riskReward, color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
+                  { label: 'TP2', value: result.tp2, color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
+                  { label: 'TP3', value: result.tp3, color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
                 ].map((level) => (
                   <button
                     key={level.label}
@@ -601,6 +607,7 @@ export default function ChartAnalyzer() {
                   >
                     <p className="text-[10px] font-bold uppercase tracking-widest text-slate-500 mb-1">{level.label}</p>
                     <p className={cn("text-sm font-bold", level.color)}>{level.value}</p>
+                    {'rr' in level && level.rr && level.rr !== 'N/A' && <p className="text-[10px] text-slate-400 mt-1">{level.rr} R:R</p>}
                     <div className="absolute -top-8 left-1/2 transform -translate-x-1/2 opacity-0 group-hover:opacity-100 transition-opacity text-xs bg-slate-700 text-cyan-300 px-2 py-1 rounded whitespace-nowrap pointer-events-none">
                       {copiedValue === level.value ? '✓ Copied!' : 'Click to copy'}
                     </div>
@@ -668,29 +675,33 @@ export default function ChartAnalyzer() {
             {!result.newsHasEvent && (
               <div className={cn(
                 'rounded-2xl border px-5 py-3.5 text-sm',
-                result.newsStatus === 'UNAVAILABLE'
+                result.newsStatus !== 'NO_HIGH_IMPACT'
                   ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
                   : 'border-slate-700/50 bg-slate-800/60 text-slate-300'
               )}>
-                {result.newsStatus === 'UNAVAILABLE'
-                  ? 'High-impact news calendar is unavailable; today’s news status could not be confirmed.'
-                  : 'No high-impact news scheduled today for this pair.'}
+                {result.newsStatus === 'NO_HIGH_IMPACT'
+                  ? 'No high-impact news scheduled today for this pair.'
+                  : 'High-impact news calendar is unavailable; today’s news status could not be confirmed.'}
               </div>
             )}
 
             {/* Dual-timeframe alignment strip */}
             {result.tfStatus && result.tfStatus !== 'SINGLE' && (
-              <div className={cn(
-                "rounded-2xl px-5 py-3.5 backdrop-blur-sm border",
-                result.tfStatus === 'ALIGNED' ? "bg-emerald-500/10 border-emerald-500/40" : "bg-amber-500/10 border-amber-500/40"
-              )}>
-                <p className="text-sm font-bold">
-                  {result.tfStatus === 'ALIGNED'
-                    ? <span className="text-emerald-300">🔄 Timeframes aligned ✅ — stronger signal</span>
-                    : <span className="text-amber-300">🔄 Timeframes disagree ⚠️ — WAIT recommended</span>}
-                </p>
-                {result.tfNote && <p className="text-xs text-slate-400 mt-1">{result.tfNote}</p>}
-              </div>
+              result.trade.toUpperCase() === 'WAIT'
+                ? result.tfNote && <p className="text-xs text-slate-400 mt-1">{result.tfNote}</p>
+                : (result.trade.toUpperCase() === 'BUY' || result.trade.toUpperCase() === 'SELL') && (
+                  <div className={cn(
+                    "rounded-2xl px-5 py-3.5 backdrop-blur-sm border",
+                    result.tfStatus === 'ALIGNED' ? "bg-emerald-500/10 border-emerald-500/40" : "bg-amber-500/10 border-amber-500/40"
+                  )}>
+                    <p className="text-sm font-bold">
+                      {result.tfStatus === 'ALIGNED'
+                        ? <span className="text-emerald-300">🔄 Timeframes aligned ✅ — stronger signal</span>
+                        : result.tfStatus === 'CONFLICT' && <span className="text-amber-300">🔄 Timeframes disagree ⚠️ — WAIT recommended</span>}
+                    </p>
+                    {result.tfNote && <p className="text-xs text-slate-400 mt-1">{result.tfNote}</p>}
+                  </div>
+                )
             )}
 
             {/* Reasoning & Warnings */}
@@ -708,18 +719,19 @@ export default function ChartAnalyzer() {
               )}
             </div>
 
-            {/* Position Size Calculator */}
-            <div className="bg-gradient-to-br from-cyan-500/10 to-blue-500/10 border border-cyan-500/30 rounded-2xl p-6 space-y-5 backdrop-blur-sm">
-              <div className="flex items-center gap-3">
-                <Zap className="w-5 h-5 text-cyan-400" />
-                <h2 className="text-lg font-bold text-white">Position Size Calculator</h2>
+            {(result.trade.toUpperCase() === 'BUY' || result.trade.toUpperCase() === 'SELL') && (
+              <div className="bg-gradient-to-br from-cyan-500/10 to-blue-500/10 border border-cyan-500/30 rounded-2xl p-6 space-y-5 backdrop-blur-sm">
+                <div className="flex items-center gap-3">
+                  <Zap className="w-5 h-5 text-cyan-400" />
+                  <h2 className="text-lg font-bold text-white">Example: risking 1% of $1,000 = $10</h2>
+                </div>
+                <div className="bg-slate-800/60 border border-cyan-500/20 rounded-xl p-6 text-center">
+                  <p className="text-xs text-slate-500 font-medium">Example risk amount (1% of $1,000)</p>
+                  <p className="text-3xl font-black text-cyan-400 mt-2">$10.00</p>
+                  <p className="text-xs text-slate-500 mt-2">Illustrative only; actual position size depends on stop distance.</p>
+                </div>
               </div>
-              <div className="bg-slate-800/60 border border-cyan-500/20 rounded-xl p-6 text-center">
-                <p className="text-xs text-slate-500 font-medium">Risk Amount = 1% of $1,000</p>
-                <p className="text-3xl font-black text-cyan-400 mt-2">$20.00</p>
-                <p className="text-xs text-slate-500 mt-2">Maximum loss if Stop Loss is hit</p>
-              </div>
-            </div>
+            )}
 
             {/* Comprehensive Disclaimer & Market Warning */}
             <div className="space-y-4">
@@ -731,7 +743,7 @@ export default function ChartAnalyzer() {
                     <p className="text-sm font-bold text-orange-300">⚡ High Volatility Kill Zone</p>
                     <p className="text-sm text-orange-200/80 mt-1">
                       🔴 <strong>London Session (08:00-17:00 UTC)</strong> & <strong>New York Session (13:00-22:00 UTC)</strong> experience extreme volatility and rapid price movements. 
-                      Use TIGHTER stops and smaller positions during these windows. Many traders get stopped out in the kill zone — trade with caution.
+                      Expect fast moves. Keep your risk small and always use a stop loss.
                     </p>
                   </div>
                 </div>
@@ -750,9 +762,6 @@ export default function ChartAnalyzer() {
                   <p>
                     <strong>⚠️ Full Risk Disclosure:</strong> Trading and investing involve substantial risk of loss, including potential loss of principal. You could lose your entire investment. Only trade what you can afford to lose.
                   </p>
-                  <p>
-                    <strong>💡 Recommended:</strong> For the BEST results, use <strong>4xFiveAI Automated Signal Engine</strong> (Dashboard → Today's Signals) which generates institutional-grade signals 24/7. Auto-signals outperform manual analysis.
-                  </p>
                 </div>
               </div>
 
@@ -770,7 +779,7 @@ export default function ChartAnalyzer() {
         {!result && !isAnalyzing && (
           <div className="bg-slate-800/60 border border-slate-700/50 rounded-2xl p-12 text-center space-y-4 backdrop-blur-sm">
             <Scan className="w-16 h-16 text-slate-600 mx-auto opacity-50" />
-            <p className="text-slate-400 text-sm font-medium">Upload a chart to receive professional, institutional-grade trading analysis</p>
+            <p className="text-slate-400 text-sm font-medium">Upload a chart for AI chart analysis from your screenshots</p>
             <p className="text-slate-600 text-xs">Supported: TradingView • MT4 • MT5 • CTrader • Any broker platform</p>
           </div>
         )}
