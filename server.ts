@@ -11,7 +11,7 @@ import {
 } from "./server/signal-builder.js";
 import { predictNewsFromCalendar } from "./server/news-prediction.js";
 import { analyzeChartWithGemini } from "./server/gemini-chart-analyzer.js";
-import { applyChartAnalyzerStrategy } from "./server/chart-analyzer-strategy.js";
+import { applyChartAnalyzerStrategy, normalizeChartTimeframe } from "./server/chart-analyzer-strategy.js";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
@@ -55,20 +55,7 @@ function parseChartImage(value: unknown): ChartImage | null {
 }
 
 function normalizeVisibleTimeframe(value: unknown): string | null {
-  const label = String(value || '').toUpperCase().trim().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
-  const bareMinuteMatch = label.match(/^(1|2|3|5|10|15|20|30|45|60)$/);
-  if (bareMinuteMatch) return `${Number(bareMinuteMatch[1])}M`;
-  const minuteMatch = label.match(/^(\d{1,2})\s*(?:M|MIN|MINS|MINUTE|MINUTES)$/) || label.match(/^M\s*(\d{1,2})$/);
-  if (minuteMatch && [1, 2, 3, 4, 5, 10, 15, 20, 30, 45, 60].includes(Number(minuteMatch[1]))) return `${Number(minuteMatch[1])}M`;
-  const hourMatch = label.match(/^(\d{1,2})\s*(?:H|HR|HRS|HOUR|HOURS)$/) || label.match(/^H\s*(\d{1,2})$/);
-  if (hourMatch && [1, 2, 3, 4, 6, 8, 12].includes(Number(hourMatch[1]))) return `${Number(hourMatch[1])}H`;
-  const dayMatch = label.match(/^(\d{1,2})\s*(?:D|DAY|DAYS)$/) || label.match(/^D\s*(\d{1,2})$/);
-  if (dayMatch && [1, 2, 3].includes(Number(dayMatch[1]))) return `${Number(dayMatch[1])}D`;
-  const weekMatch = label.match(/^(\d{1,2})\s*(?:W|WK|WEEK|WEEKS)$/) || label.match(/^W\s*(\d{1,2})$/);
-  if (weekMatch && Number(weekMatch[1]) === 1) return '1W';
-  const monthMatch = label.match(/^(\d{1,2})\s*(?:MO|MONTH|MONTHS)$/) || label.match(/^MO\s*(\d{1,2})$/);
-  if (monthMatch && Number(monthMatch[1]) === 1) return '1MO';
-  return null;
+  return normalizeChartTimeframe(value);
 }
 
 function normalizeAnalysisTimeframes(value: unknown): { image1: string | null; image2: string | null } {
@@ -94,7 +81,7 @@ function sanitizeUnverifiedTimeframes(value: unknown, verifiedTimeframes: Set<st
 
 async function readVisibleTimeframes(ai: any, image1: ChartImage, image2: ChartImage | null): Promise<{ image1: string | null; image2: string | null }> {
   const parts: any[] = [
-    { text: `Read ONLY the timeframe selector/label visibly printed in the upper-left chart header of each attached screenshot. The crop is a magnified upper-left header region, not a full chart. In TradingView headers, the interval appears between the instrument name and broker, for example “Euro / U.S. Dollar · 15 · Pepperstone” means 15M and “Euro / U.S. Dollar · 5 · Pepperstone” means 5M. Treat a bare 1, 5, 15, or 30 directly after the instrument name as minutes, not hours. Copy each image's visible interval exactly and normalize to 1M, 5M, 15M, 1H, 4H, 1D, etc. Do not use price values, dates, candles, or information from the other image to guess. Return JSON only: {"image1":"<recognized timeframe or UNREADABLE>","image2":"<recognized timeframe or UNREADABLE>"}. Image 1 is the first attached crop; image 2 is the second. If the second image is absent, set image2 to UNREADABLE. Do not return a timeframe not visibly shown.` },
+    { text: `Read ONLY the timeframe selector/label visibly printed in the upper-left chart header of each attached screenshot. The crop is a magnified upper-left header region, not a full chart. In TradingView headers, the interval appears between the instrument name and broker, for example “Euro / U.S. Dollar · 15 · Pepperstone” means 15M and “Euro / U.S. Dollar · 5 · Pepperstone” means 5M. Treat a bare 1, 5, 15, or 30 directly after the instrument name as minutes, not hours. Copy each image's visible interval exactly and normalize aliases such as H1/1H, M15/15/15M, 60/1H, H4/4H, D/1D, and similar labels to canonical forms like 1M, 5M, 15M, 1H, 4H, 1D. Read only the printed label; do not infer from candle spacing, price values, dates, or the other image. Return JSON only: {"image1":"<recognized timeframe or UNREADABLE>","image2":"<recognized timeframe or UNREADABLE>"}. Image 1 is the first attached crop; image 2 is the second. If the second image is absent, set image2 to UNREADABLE. Do not return a timeframe not visibly shown.` },
     { inlineData: { mimeType: image1.mimeType, data: image1.data } },
   ];
   if (image2) parts.push({ inlineData: { mimeType: image2.mimeType, data: image2.data } });

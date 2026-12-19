@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyChartAnalyzerStrategy } from './chart-analyzer-strategy.js';
+import { applyChartAnalyzerStrategy, normalizeChartTimeframe } from './chart-analyzer-strategy.js';
 
 const normalRanges = Array.from({ length: 20 }, () => 0.0003);
 
-function setup(direction: 'BUY' | 'SELL' = 'BUY') {
+function setup(direction: 'BUY' | 'SELL' | 'WAIT' = 'BUY') {
   const charts = direction === 'BUY'
     ? [
         {
@@ -154,7 +154,7 @@ test('waits when the right-axis last price cannot be read', () => {
   input.screenshotMarketPrice = 'N/A';
   const result = resultFor(input);
   assert.equal(result.trade, 'WAIT');
-  assert.match(result.warnings, /no readable right-axis last price/i);
+  assert.match(result.warnings, /right-axis last price could not be read/i);
   assert.equal(result.confidence, 15);
 });
 
@@ -168,4 +168,68 @@ test('TP targets are selected from visible chart swing prices, not R multiples',
   assert.notEqual(result.riskReward, '1:1');
   assert.notEqual(result.riskReward, '1:2');
   assert.notEqual(result.riskReward, '1:3');
+});
+
+test('normalizes common broker timeframe aliases without inferring intervals', () => {
+  for (const [alias, canonical] of [
+    ['H1', '1H'], ['1h', '1H'], ['M15', '15M'], ['15', '15M'], ['15m', '15M'],
+    ['60', '1H'], ['H4', '4H'], ['4h', '4H'], ['D', '1D'], ['1D', '1D'],
+  ]) {
+    assert.equal(normalizeChartTimeframe(alias), canonical, alias);
+  }
+  assert.equal(normalizeChartTimeframe('unreadable'), null);
+});
+
+test('XAUUSD WAIT retains visible levels and names both timeframe structures', () => {
+  const input = setup('BUY');
+  input.instrument = 'XAUUSD';
+  input.trade = 'WAIT';
+  input.timeframe = 'H1/M15';
+  input.screenshotMarketPrice = '4054.675';
+  input.entry = '4054.675';
+  input.charts[0].timeframe = 'H1';
+  input.charts[0].trend = 'Bearish';
+  input.charts[0].marketStructure = 'LL + LH';
+  input.charts[0].swingHighs = [4059.8, 4061.1];
+  input.charts[0].swingLows = [4029.7, 4028.2];
+  input.charts[1].timeframe = 'M15';
+  input.charts[1].trend = 'Bullish';
+  input.charts[1].marketStructure = 'HH + HL';
+  input.charts[1].swingHighs = [4060.3];
+  input.charts[1].swingLows = [4029.9];
+
+  const result = applyChartAnalyzerStrategy(input, ['H1', 'M15']);
+  assert.equal(result.trade, 'WAIT');
+  assert.equal(result.screenshotMarketPrice, '4054.675');
+  assert.equal(result.timeframe, '1H/15M');
+  assert.equal(result.tfStatus, 'CONFLICT');
+  assert.ok(Number(result.support) >= 4028 && Number(result.support) <= 4030);
+  assert.ok(Number(result.resistance) >= 4059 && Number(result.resistance) <= 4060);
+  const userText = `${result.reasoning} ${result.warnings} ${result.timeframe} ${result.tfNote}`;
+  assert.match(userText, /1H.*bearish.*15M.*rising/i);
+  assert.doesNotMatch(userText, /null|Strategy gate|evidence is missing/i);
+  assert.doesNotMatch(JSON.stringify(result), /null/i);
+});
+
+test('unknown timeframe clears the timeframe label but keeps visible wait levels', () => {
+  const input = setup('BUY');
+  input.trade = 'WAIT';
+  const result = applyChartAnalyzerStrategy(input, ['H1', 'unreadable']);
+  assert.equal(result.trade, 'WAIT');
+  assert.equal(result.timeframe, '');
+  assert.notEqual(result.support, 'N/A');
+  assert.notEqual(result.resistance, 'N/A');
+  assert.doesNotMatch(`${result.reasoning} ${result.warnings} ${result.timeframe}`, /null|Strategy gate|evidence is missing/i);
+});
+
+test('shows N/A support and resistance only when no swing levels were returned', () => {
+  const input = setup('BUY');
+  input.trade = 'WAIT';
+  for (const chart of input.charts) {
+    chart.swingHighs = [];
+    chart.swingLows = [];
+  }
+  const result = resultFor(input);
+  assert.equal(result.support, 'N/A');
+  assert.equal(result.resistance, 'N/A');
 });

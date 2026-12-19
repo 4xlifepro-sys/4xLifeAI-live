@@ -21,8 +21,28 @@ function positiveValues(value: unknown): number[] {
   return value.map(priceValue).filter((item): item is number => item !== null);
 }
 
+export function normalizeChartTimeframe(value: unknown): string | null {
+  const label = String(value || '').toUpperCase().trim().replace(/[\s_-]+/g, '');
+  if (label === 'D') return '1D';
+  if (label === 'W') return '1W';
+  const prefixAlias = label.match(/^(M|H|D|W|MO)(\d+)$/);
+  if (prefixAlias) return `${prefixAlias[2]}${prefixAlias[1]}`;
+  const suffix = label.match(/^(\d+)(MO|M|MIN(?:UTE)?S?|H|HR|HRS|D|DAYS?|W|WK|WEEKS?)$/);
+  if (suffix) {
+    const unit = suffix[2].startsWith('MIN') ? 'M'
+      : ['H', 'HR', 'HRS'].includes(suffix[2]) ? 'H'
+        : ['D', 'DAY', 'DAYS'].includes(suffix[2]) ? 'D'
+          : ['W', 'WK', 'WEEK', 'WEEKS'].includes(suffix[2]) ? 'W'
+            : suffix[2] === 'MO' ? 'MO' : 'M';
+    return `${Number(suffix[1])}${unit}`;
+  }
+  if (/^\d+$/.test(label)) return Number(label) === 60 ? '1H' : `${Number(label)}M`;
+  return null;
+}
+
 function timeframeMinutes(value: unknown): number | null {
-  const label = String(value || '').toUpperCase().trim();
+  const label = normalizeChartTimeframe(value);
+  if (!label) return null;
   const minute = label.match(/^(\d+)M$/);
   if (minute) return Number(minute[1]);
   const hour = label.match(/^(\d+)H$/);
@@ -83,7 +103,20 @@ function distinctLevels(levels: number[], tick: number): number[] {
   );
 }
 
+function closestLevel(levels: number[], reference: number): number | null {
+  if (!levels.length) return null;
+  return levels.reduce((closest, level) =>
+    Math.abs(level - reference) < Math.abs(closest - reference) ? level : closest,
+  );
+}
+
 function setWait(result: ChartAnalyzerStrategyResult, reason: string): ChartAnalyzerStrategyResult {
+  const plainReason = String(reason || 'the chart does not show a clear setup yet.')
+    .replace(/\bnull\b/gi, 'unreadable')
+    .replace(/\bevidence is missing\b/gi, 'visible chart details could not be verified')
+    .replace(/\bStrategy gate:\s*/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   result.trade = 'WAIT';
   result.status = 'WAITING';
   result.entryType = 'WAITING';
@@ -93,8 +126,13 @@ function setWait(result: ChartAnalyzerStrategyResult, reason: string): ChartAnal
   result.tp1 = 'N/A';
   result.tp2 = 'N/A';
   result.tp3 = 'N/A';
-  result.reasoning = appendField(result.reasoning, `Wait: ${reason}`);
-  result.warnings = appendField(result.warnings, `Strategy gate: ${reason}`);
+  result.reasoning = `Wait: ${plainReason}`;
+  result.warnings = plainReason;
+  for (const field of ['timeframe', 'trend', 'marketStructure', 'tfNote']) {
+    if (typeof result[field] === 'string') {
+      result[field] = result[field].replace(/\bnull\b/gi, 'unavailable').trim();
+    }
+  }
   return result;
 }
 
@@ -103,34 +141,62 @@ export function applyChartAnalyzerStrategy(
   visibleImageTimeframes: Array<string | null>,
 ): ChartAnalyzerStrategyResult {
   const result = { ...source };
+  const rawCharts = Array.isArray(result.charts) ? result.charts as ChartStructureEvidence[] : [];
+  const normalizedVisibleTimeframes = visibleImageTimeframes.map(normalizeChartTimeframe);
+  const allVisibleTimeframesReadable = normalizedVisibleTimeframes.length > 0 && normalizedVisibleTimeframes.every((timeframe) => timeframe !== null);
+  result.timeframe = allVisibleTimeframesReadable ? normalizedVisibleTimeframes.join('/') : '';
+  if (!allVisibleTimeframesReadable) {
+    result.tfStatus = 'SINGLE';
+    result.tfNote = '';
+  }
+  const precision = symbolPrecision(result.instrument);
+  const tick = 10 ** -precision;
+  const visibleHighs = distinctLevels(rawCharts.flatMap((chart) => positiveValues(chart.swingHighs)), 10 ** -precision);
+  const visibleLows = distinctLevels(rawCharts.flatMap((chart) => positiveValues(chart.swingLows)), 10 ** -precision);
   const screenshotPrice = priceValue(result.screenshotMarketPrice);
   if (!screenshotPrice) {
     result.screenshotMarketPrice = 'N/A';
     result.entry = 'N/A';
-    result.support = 'N/A';
-    result.resistance = 'N/A';
-    return setWait(result, 'no readable right-axis last price; entry blocked.');
+    result.support = visibleLows.length ? formatPrice(visibleLows[visibleLows.length - 1], precision) : 'N/A';
+    result.resistance = visibleHighs.length ? formatPrice(visibleHighs[0], precision) : 'N/A';
+    return setWait(result, 'the right-axis last price could not be read; the visible chart levels are for context only.');
   }
 
 
   result.screenshotMarketPrice = String(result.screenshotMarketPrice).trim();
   result.entry = result.screenshotMarketPrice;
 
-  const timeframeIndexes = visibleImageTimeframes
-    .map((timeframe, index) => ({ timeframe: String(timeframe || '').trim().toUpperCase(), index }))
-    .filter((item) => item.timeframe && timeframeMinutes(item.timeframe) !== null);
-  const rawCharts = Array.isArray(result.charts) ? result.charts as ChartStructureEvidence[] : [];
-  const hasInvalidVisibleTimeframe = visibleImageTimeframes.some((timeframe) => timeframeMinutes(timeframe) === null);
+  const timeframeIndexes = normalizedVisibleTimeframes
+    .map((timeframe, index) => ({ timeframe, index }))
+    .filter((item): item is { timeframe: string; index: number } => item.timeframe !== null);
+  const allHighs = distinctLevels(rawCharts.flatMap((chart) => positiveValues(chart.swingHighs)), tick);
+  const allLows = distinctLevels(rawCharts.flatMap((chart) => positiveValues(chart.swingLows)), tick);
+  const supportLevels = allLows.filter((level) => level < screenshotPrice);
+  const resistanceLevels = allHighs.filter((level) => level > screenshotPrice);
+  const nearestSupport = supportLevels.length ? supportLevels[supportLevels.length - 1] : null;
+  const nearestResistance = resistanceLevels.length ? resistanceLevels[0] : null;
+  const fallbackSupport = closestLevel(allLows, screenshotPrice);
+  const fallbackResistance = closestLevel(allHighs, screenshotPrice);
+  result.support = nearestSupport === null
+    ? fallbackSupport === null ? 'N/A' : formatPrice(fallbackSupport, precision)
+    : formatPrice(nearestSupport, precision);
+  result.resistance = nearestResistance === null
+    ? fallbackResistance === null ? 'N/A' : formatPrice(fallbackResistance, precision)
+    : formatPrice(nearestResistance, precision);
+
+  const hasInvalidVisibleTimeframe = normalizedVisibleTimeframes.some((timeframe) => timeframe === null);
   const hasMisalignedChartEvidence = timeframeIndexes.some(({ timeframe, index }) =>
     timeframeMinutes(rawCharts[index]?.timeframe) !== timeframeMinutes(timeframe),
   );
-  if (!timeframeIndexes.length || rawCharts.length !== timeframeIndexes.length || hasInvalidVisibleTimeframe || hasMisalignedChartEvidence) {
-    result.support = 'N/A';
-    result.resistance = 'N/A';
-    return setWait(result, 'verified chart timeframes or visible structure evidence is missing.');
+  if (!timeframeIndexes.length || rawCharts.length !== visibleImageTimeframes.length || hasInvalidVisibleTimeframe || hasMisalignedChartEvidence) {
+    result.timeframe = '';
+    result.tfStatus = 'SINGLE';
+    result.tfNote = '';
+    return setWait(result, 'the chart timeframes or matching chart details could not be verified.');
   }
 
   const charts = timeframeIndexes.map(({ timeframe, index }) => ({ ...rawCharts[index], timeframe }));
+  result.timeframe = normalizedVisibleTimeframes.join('/');
   const orderedCharts = [...charts].sort((left, right) =>
     (timeframeMinutes(right.timeframe) || 0) - (timeframeMinutes(left.timeframe) || 0),
   );
@@ -145,33 +211,34 @@ export function applyChartAnalyzerStrategy(
       : /^(bullish|bearish|range)$/i.test(higherTrend) ? higherTrend : 'Range';
   result.marketStructure = String(higherChart.marketStructure || result.marketStructure || 'Mixed / Unclear');
   const direction = String(result.trade || '').trim().toUpperCase();
-
-  if (direction !== 'BUY' && direction !== 'SELL') {
-    result.support = '';
-    result.resistance = '';
-    return setWait(result, 'no directional setup was confirmed by the chart evidence.');
-  }
-
-  const precision = symbolPrecision(result.instrument);
-  const tick = 10 ** -precision;
-  const allHighs = distinctLevels(charts.flatMap((chart) => positiveValues(chart.swingHighs)), tick);
-  const allLows = distinctLevels(charts.flatMap((chart) => positiveValues(chart.swingLows)), tick);
-  const supportLevels = allLows.filter((level) => level < screenshotPrice);
-  const resistanceLevels = allHighs.filter((level) => level > screenshotPrice);
-  const nearestSupport = supportLevels.length ? supportLevels[supportLevels.length - 1] : null;
-  const nearestResistance = resistanceLevels.length ? resistanceLevels[0] : null;
-  result.support = nearestSupport === null ? '' : formatPrice(nearestSupport, precision);
-  result.resistance = nearestResistance === null ? '' : formatPrice(nearestResistance, precision);
-
   const higherBias = structureBias(higherChart);
   const lowerBias = chartTrendBias(entryChart);
   const timeframeAgreement = charts.length === 1
+    ? higherBias !== null
+    : higherBias !== null && lowerBias !== null && higherBias === lowerBias;
+  result.tfStatus = charts.length === 1 ? 'SINGLE'
+    : higherBias !== null && lowerBias !== null ? timeframeAgreement ? 'ALIGNED' : 'CONFLICT'
+      : 'SINGLE';
+  result.tfNote = result.tfStatus === 'SINGLE' ? '' : timeframeAgreement
+    ? `${higherChart.timeframe} and ${entryChart.timeframe} structures agree.`
+    : `${higherChart.timeframe} and ${entryChart.timeframe} structures disagree.`;
+
+  if (direction !== 'BUY' && direction !== 'SELL') {
+    const higherDescription = higherBias === 'BUY' ? 'bullish' : higherBias === 'SELL' ? 'bearish' : 'unclear';
+    const entryDescription = lowerBias === 'BUY' ? 'rising' : lowerBias === 'SELL' ? 'falling' : 'unclear';
+    const reason = higherBias !== null && lowerBias !== null && higherBias !== lowerBias
+      ? `${higherChart.timeframe} structure is ${higherDescription} while ${entryChart.timeframe} is ${entryDescription}; wait for a clear structure.`
+      : `${higherChart.timeframe} structure is ${higherDescription} and ${entryChart.timeframe} structure is ${entryDescription}; no direction is confirmed yet.`;
+    return setWait(result, reason);
+  }
+
+  const timeframeAgreementWithDirection = charts.length === 1
     ? higherBias === direction
     : higherBias === direction && lowerBias === direction;
-  result.tfStatus = charts.length === 1 ? 'SINGLE' : timeframeAgreement ? 'ALIGNED' : 'CONFLICT';
-  result.tfNote = charts.length === 1 ? '' : timeframeAgreement
-    ? 'Visible chart structures agree with the requested direction.'
-    : 'Visible chart structures disagree with the requested direction.';
+  result.tfStatus = charts.length === 1 ? 'SINGLE' : timeframeAgreementWithDirection ? 'ALIGNED' : 'CONFLICT';
+  result.tfNote = charts.length === 1 ? '' : timeframeAgreementWithDirection
+    ? `${higherChart.timeframe} and ${entryChart.timeframe} structures agree with ${direction}.`
+    : `${higherChart.timeframe} and ${entryChart.timeframe} structures disagree with ${direction}.`;
 
   const ranges = positiveValues(entryChart.recentCandleRanges).slice(-20);
   if (ranges.length < 6) return setWait(result, 'not enough visible entry-chart candles to check volatility and stop size.');
