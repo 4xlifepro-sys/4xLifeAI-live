@@ -598,17 +598,14 @@ async function startServer() {
     next();
   });
 
-  // Health check endpoint for external monitoring (UptimeRobot, etc.)
   app.get("/api/health", (req, res) => {
-    const lastScanAge = scannerState.stats.lastScanTime ? Date.now() - scannerState.stats.lastScanTime : -1;
-    const isHealthy = lastScanAge >= 0 && lastScanAge < 30000; // Unhealthy if no scan in 30s
-
-    res.status(isHealthy ? 200 : 503).json({
-      status: isHealthy ? "ok" : "degraded",
+    res.status(200).json({
+      status: "ok",
       uptime: process.uptime(),
       timestamp: new Date().toISOString(),
       scanner: {
-        isRunning: isHealthy,
+        status: "signal-generation-disabled",
+        isRunning: false,
         lastScanTime: scannerState.stats.lastScanTime ? new Date(scannerState.stats.lastScanTime).toISOString() : null,
         scansLastHour: scannerState.stats.scanCycles,
         activeSignals: scannerState.signals.length,
