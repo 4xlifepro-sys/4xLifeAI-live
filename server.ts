@@ -1302,6 +1302,9 @@ async function startServer() {
     if (!supabase) return { ok: false, error: 'Supabase not available' };
 
     const trade = String(analysis.trade || '').toUpperCase();
+    const entryType = String(analysis.entryType || '').toUpperCase();
+    const isLimitPlan = analysis.limitPlanValidated === true
+      && ((trade === 'BUY' && entryType === 'BUY LIMIT') || (trade === 'SELL' && entryType === 'SELL LIMIT'));
     if (trade !== 'BUY' && trade !== 'SELL') {
       return { ok: false, error: `Invalid trade direction: ${analysis.trade}` };
     }
@@ -1314,24 +1317,54 @@ async function startServer() {
     const tp3 = num(analysis.tp3);
     const confidence = Math.min(80, Math.max(0, Number(analysis.confidence) || 0));
 
-    if (entry === null || sl === null || tp1 === null || tp2 === null || tp3 === null) {
+    if (entry === null || sl === null || tp1 === null || (!isLimitPlan && (tp2 === null || tp3 === null))) {
       return { ok: false, error: 'Missing required price levels' };
     }
-    if (confidence < 65) {
+    if (isLimitPlan) {
+      const validated = applyChartAnalyzerStrategy(
+        analysis,
+        String(analysis.timeframe || '').split('/'),
+      );
+      const matchesValidatedLevel = (candidate: unknown, actual: unknown) => {
+        const candidatePrice = num(candidate);
+        const actualPrice = num(actual);
+        return candidatePrice !== null && actualPrice !== null && Math.abs(candidatePrice - actualPrice) <= 1e-8;
+      };
+      if (!validated.limitPlanValidated
+        || !matchesValidatedLevel(entry, validated.entry)
+        || !matchesValidatedLevel(sl, validated.stopLoss)
+        || !matchesValidatedLevel(tp1, validated.tp1)
+        || (tp2 !== null && !matchesValidatedLevel(tp2, validated.tp2))
+        || analysis.limitExpiryCandles !== validated.limitExpiryCandles
+        || analysis.limitExpiryTimeframe !== validated.limitExpiryTimeframe) {
+        return { ok: false, error: 'Limit plan failed server validation' };
+      }
+      const marketPrice = num(analysis.screenshotMarketPrice);
+      const risk = Math.abs(entry - sl);
+      const rewardRisk = risk > 0 ? Math.abs(tp1 - entry) / risk : 0;
+      const orderedLevels = direction === 'BUY'
+        ? sl < entry && entry < tp1 && marketPrice !== null && entry < marketPrice
+        : tp1 < entry && entry < sl && marketPrice !== null && entry > marketPrice;
+      if (!orderedLevels || rewardRisk < 1.5 || analysis.limitExpiryCandles !== 8 || !analysis.limitExpiryTimeframe) {
+        return { ok: false, error: 'Limit plan failed server validation' };
+      }
+      if (confidence < 35) return { ok: false, error: 'Limit plan confidence is below the publishable minimum' };
+    } else if (confidence < 65) {
       return { ok: false, error: 'Confidence below 65: setup must remain WAITING' };
     }
 
     const isLong = direction === 'BUY';
     if (isLong && sl >= entry) return { ok: false, error: 'BUY SL must be below entry' };
-      if (!isLong && sl <= entry) return { ok: false, error: 'SELL SL must be above entry' };
+    if (!isLong && sl <= entry) return { ok: false, error: 'SELL SL must be above entry' };
 
-    // Cancel any existing active signal for this pair
-    await supabase
-      .from('signals')
-      .update({ status: 'CLOSED', is_active: false, closed_at: new Date().toISOString(), result: 'CANCELLED' })
-      .eq('pair', pair)
-      .in('status', ['LIVE', 'TP1_HIT', 'TP2_HIT'])
-      .eq('is_active', true);
+    if (!isLimitPlan) {
+      await supabase
+        .from('signals')
+        .update({ status: 'CLOSED', is_active: false, closed_at: new Date().toISOString(), result: 'CANCELLED' })
+        .eq('pair', pair)
+        .in('status', ['LIVE', 'TP1_HIT', 'TP2_HIT'])
+        .eq('is_active', true);
+    }
 
     const now = new Date().toISOString();
     const risk = Math.abs(entry - sl);
@@ -1373,18 +1406,18 @@ async function startServer() {
       sl,
       original_sl: sl,
       tp1,
-      tp2,
-      tp3,
+      tp2: tp2 ?? null,
+      tp3: tp3 ?? null,
       created_at: now,
-      status: 'LIVE',
-      is_active: true,
+      status: isLimitPlan ? 'PENDING_APPROVAL' : 'LIVE',
+      is_active: !isLimitPlan,
       news_event: hasFutureNews ? String(analysis.newsEvent) : null,
       news_impact: hasFutureNews ? 'HIGH' : null,
       news_time: hasFutureNews ? normalizedNewsTime : null,
       news_prediction: hasFutureNews ? String(analysis.newsPrediction || 'NEUTRAL').toUpperCase() : null,
       news_probability: hasFutureNews ? Math.max(50, Math.min(75, Number(analysis.newsProbability) || 50)) : null,
       news_reason: hasFutureNews ? String(analysis.newsReason || '') : null,
-      reason: `${analysis.reasoning || 'Manual screenshot signal'}${hasFutureNews ? ` NEWS: ${analysis.newsEvent} — ${analysis.newsPrediction || 'NEUTRAL'} ${analysis.newsProbability || 50}% — ${analysis.newsReason || ''}` : ''}`,
+      reason: `${isLimitPlan ? `${entryType} planned, not active until price reaches entry; expiry ${analysis.limitExpiryLabel || '8 entry-timeframe candles'}. ` : ''}${analysis.reasoning || 'Manual screenshot signal'}${hasFutureNews ? ` NEWS: ${analysis.newsEvent} — ${analysis.newsPrediction || 'NEUTRAL'} ${analysis.newsProbability || 50}% — ${analysis.newsReason || ''}` : ''}`,
     };
 
     let { error: insertError } = await supabase.from('signals').insert([signalPayload]);
@@ -1405,11 +1438,12 @@ async function startServer() {
     const msg = `${emoji} <b>4xFiveAI MANUAL SIGNAL</b>\n\n`
       + `Pair: ${pair}\n`
       + `Signal: ${trade}\n\n`
+      + `${isLimitPlan ? `${entryType} planned — not active until price reaches entry\nExpiry: ${analysis.limitExpiryLabel || '8 entry-timeframe candles'}\n` : ''}`
       + `Entry: ${entry}\n`
       + `SL: ${sl}\n`
       + `TP1: ${tp1}\n`
-      + `TP2: ${tp2}\n`
-      + `TP3: ${tp3}\n`
+      + (tp2 !== null ? `TP2: ${tp2}\n` : '')
+      + (tp3 !== null ? `TP3: ${tp3}\n` : '')
       + `RR: 1:${rr}\n`
       + `Confidence: ${confidence}%\n\n`
       + `${analysis.reasoning || ''}\n\n`
@@ -1955,7 +1989,7 @@ IMPORTANT: Analyze every attached screenshot in full. For the current price, use
 
 Determine:
 1. Trend and market structure for each chart separately (higher highs/higher lows, lower highs/lower lows, or mixed)
-2. The chart's visiblePriceRange as the lowest and highest visible price-axis labels; return null if either is unreadable. Return swingHighs and swingLows in chronological order, oldest first, with exact prices read from the axis
+2. The chart's visiblePriceRange as the lowest and highest visible price-axis labels; return null if either is unreadable. Return every clearly visible swingHigh and swingLow in chronological order, oldest first, with exact prices read from the price axis. Never round, estimate, or invent a swing price; omit a level if its exact axis price cannot be read.
 3. For each chart, the full high-minus-low ranges of its most recent 20 visible candles, oldest to newest; use only clearly readable candle bounds and return an empty array if they cannot be measured reliably
 4. Support and resistance are computed by the server from the returned swing levels; do not invent or round them
 5. Momentum (Strong/Weak/Exhausted)
@@ -2000,10 +2034,13 @@ MULTI-CHART RULES (apply when two screenshots are attached):
 - Targets must be exact visible swing levels beyond the entry. Return all available swing prices in the charts arrays. Never set TP1/TP2/TP3 to 1R/2R/3R or any calculated multiple.
 - Return each chart in the charts array in image order. Include its visible timeframe, direction/structure, exact visible swingHighs and swingLows, and its most recent visible candle high-low ranges. Do not copy levels or ranges between charts. If evidence is unclear, leave the corresponding array empty.
 - support and resistance are selected by the server from those swings; do not choose round-number or synthetic levels.
-- Server rules validate a structural stop, room to the next visible level, real TP1 R:R >= 1.5, stop distance (0.5x to 4x average entry-candle range), spikes (>3x average range among the last 3 entry candles), and timeframe agreement. Any failed check becomes WAIT.
-- Never place SL inside market noise; the server calculates the final stop just beyond the nearest visible swing with a small buffer.
-- Confidence is calculated by the server from structure alignment, level room, real TP1 R:R, stop quality, and spike checks. Never use Gemini's confidence as the final score; WAIT must receive a low server score.
-- Entry type remains IMMEDIATE BUY/SELL only for a completed visible confirmation; otherwise the server will mark the setup as planned/pending.
+- The server enforces market-entry target room, real TP1 R:R >= 1.5, stop distance (0.5x to 4x average entry-candle range), spikes (>3x average range among the last 3 entry candles), and timeframe agreement. A market-only room/R:R/spike failure may become a pending limit plan only when both timeframe structures agree, a real visible retest swing, structural stop, and visible TP1 pass the same risk/order checks. Higher-timeframe conflict, missing levels, or invalid stop remains WAIT.
+- For a valid pending plan, the server selects a retest from the nearest visible entry-chart swing low below price (BUY) or swing high above price (SELL), places the stop beyond the next visible structure with at least 0.5x average entry-candle range buffer, chooses TP1/TP2 from visible swings beyond that limit entry, enforces TP1 R:R >= 1.5, and sets expiry to 8 entry-timeframe candles. Never invent targets.
+- Never place SL inside market noise; the server calculates the final stop just beyond a visible swing structure with a measured buffer.
+- Confidence is calculated by the server from structure alignment, level room, real TP1 R:R, stop quality, and spike checks. Never use Gemini's confidence as the final score; plain WAIT receives a low server score.
+- Entry type is decided by the server; never label a setup as an active trade before its limit price is reached.
+
+The server logs the raw Gemini JSON response for every successful analysis, including WAIT; logs must contain no screenshot data or secrets.
 
 Return the analysis in this exact JSON format:
 {
@@ -2025,7 +2062,7 @@ Return the analysis in this exact JSON format:
   "support": "leave empty; server selects a visible swing low",
   "resistance": "leave empty; server selects a visible swing high",
   "trade": "BUY/SELL/WAIT",
-  "entryType": "BUY STOP/SELL STOP/IMMEDIATE BUY/IMMEDIATE SELL/WAITING",
+  "entryType": "BUY LIMIT/SELL LIMIT/BUY STOP/SELL STOP/IMMEDIATE BUY/IMMEDIATE SELL/WAITING",
   "triggerPrice": "price or empty",
   "screenshotMarketPrice": "exact right-axis last-price tag or N/A",
   "entry": "same as screenshotMarketPrice",
@@ -2068,6 +2105,7 @@ Return the analysis in this exact JSON format:
       
       const analysisText = response.text;
       rawGeminiOutput = String(analysisText || '');
+      console.info(`[chart-analyzer] raw Gemini JSON: ${redactChartAnalyzerLog(rawGeminiOutput)}`);
       let analysis;
       
       try {
@@ -2176,19 +2214,27 @@ Return the analysis in this exact JSON format:
         );
         const trade = String(analysis.trade || '').toUpperCase();
         const entryType = String(analysis.entryType || '').toUpperCase();
-        analysis.entryType = trade === 'BUY'
-          ? (entryType === 'IMMEDIATE BUY' || entryType === 'BUY STOP' ? entryType : 'BUY STOP')
-          : trade === 'SELL'
-            ? (entryType === 'IMMEDIATE SELL' || entryType === 'SELL STOP' ? entryType : 'SELL STOP')
-            : 'WAITING';
+        const isValidatedLimitPlan = analysis.limitPlanValidated === true
+          && ((trade === 'BUY' && entryType === 'BUY LIMIT') || (trade === 'SELL' && entryType === 'SELL LIMIT'));
+        analysis.entryType = isValidatedLimitPlan ? entryType
+          : trade === 'BUY'
+            ? (entryType === 'IMMEDIATE BUY' || entryType === 'BUY STOP' ? entryType : 'BUY STOP')
+            : trade === 'SELL'
+              ? (entryType === 'IMMEDIATE SELL' || entryType === 'SELL STOP' ? entryType : 'SELL STOP')
+              : 'WAITING';
       }
 
       const direction = String(analysis.trade || '').toUpperCase();
       const requestedEntryType = String(analysis.entryType || '').toUpperCase();
       const hasCompletedConfirmation = requestedEntryType === 'IMMEDIATE BUY' || requestedEntryType === 'IMMEDIATE SELL';
+      const isValidatedLimitPlan = analysis.limitPlanValidated === true
+        && ((direction === 'BUY' && requestedEntryType === 'BUY LIMIT') || (direction === 'SELL' && requestedEntryType === 'SELL LIMIT'));
 
       if (direction === 'BUY' || direction === 'SELL') {
-        if (!hasCompletedConfirmation) {
+        if (isValidatedLimitPlan) {
+          analysis.status = 'PLANNED';
+          analysis.triggerPrice = analysis.entry;
+        } else if (!hasCompletedConfirmation) {
           analysis.entryType = direction === 'BUY' ? 'BUY STOP' : 'SELL STOP';
           analysis.status = Number(analysis.confidence) >= 65 ? 'PLANNED' : 'WAITING';
           analysis.triggerPrice = analysis.triggerPrice || analysis.resistance || analysis.support || '';
@@ -2200,9 +2246,6 @@ Return the analysis in this exact JSON format:
       }
 
 
-      if (String(analysis.trade || '').toUpperCase() === 'WAIT') {
-        console.warn(`[chart-analyzer] WAIT raw Gemini JSON: ${redactChartAnalyzerLog(rawGeminiOutput)}`);
-      }
       res.json({ success: true, analysis });
     } catch (e: any) {
       if (rawGeminiOutput) {
@@ -2265,8 +2308,14 @@ Return the analysis in this exact JSON format:
       if (!APPROVED_PAIRS.includes(finalPair)) return res.status(400).json({ error: `Invalid pair: ${pair || analysis.instrument || 'missing'}` });
 
       const trade = String(analysis.trade || '').toUpperCase();
+      const isValidatedLimitPlan = analysis.limitPlanValidated === true
+        && ((trade === 'BUY' && String(analysis.entryType || '').toUpperCase() === 'BUY LIMIT')
+          || (trade === 'SELL' && String(analysis.entryType || '').toUpperCase() === 'SELL LIMIT'));
       if (trade !== 'BUY' && trade !== 'SELL') {
         return res.status(400).json({ error: `Cannot send WAIT signal: ${analysis.trade}` });
+      }
+      if (analysis.status === 'WAITING' && !isValidatedLimitPlan) {
+        return res.status(400).json({ error: 'Plain WAIT results cannot be published' });
       }
 
       const result = await publishManualSignal(analysis, finalPair);

@@ -145,6 +145,11 @@ function setWait(result: ChartAnalyzerStrategyResult, reason: string): ChartAnal
   result.trade = 'WAIT';
   result.status = 'WAITING';
   result.entryType = 'WAITING';
+  result.limitPlanValidated = false;
+  result.limitExpiryCandles = undefined;
+  result.limitExpiryTimeframe = undefined;
+  result.limitExpiryMinutes = undefined;
+  result.limitExpiryLabel = undefined;
   result.confidence = 15;
   result.riskReward = 'N/A';
   result.stopLoss = 'N/A';
@@ -166,6 +171,7 @@ export function applyChartAnalyzerStrategy(
   visibleImageTimeframes: Array<string | null>,
 ): ChartAnalyzerStrategyResult {
   const result = { ...source };
+  result.limitPlanValidated = false;
   const rawCharts = Array.isArray(result.charts) ? result.charts as ChartStructureEvidence[] : [];
   const normalizedVisibleTimeframes = visibleImageTimeframes.map(normalizeChartTimeframe);
   const allVisibleTimeframesReadable = normalizedVisibleTimeframes.length > 0 && normalizedVisibleTimeframes.every((timeframe) => timeframe !== null);
@@ -225,12 +231,18 @@ export function applyChartAnalyzerStrategy(
     ? 'Bullish'
     : higherStructureBias === 'SELL' ? 'Bearish' : 'Range';
   result.marketStructure = structureLabel(higherChart, screenshotPrice);
-  const direction = String(result.trade || '').trim().toUpperCase();
+  const modelDirection = String(result.trade || '').trim().toUpperCase();
   const higherBias = higherStructureBias;
   const lowerBias = chartTrendBias(entryChart, screenshotPrice);
   const timeframeAgreement = charts.length === 1
     ? higherBias !== null
     : higherBias !== null && lowerBias !== null && higherBias === lowerBias;
+  const agreedBiasDirection = higherBias !== null && lowerBias !== null && higherBias === lowerBias
+    ? higherBias
+    : null;
+  const direction = modelDirection === 'BUY' || modelDirection === 'SELL'
+    ? modelDirection
+    : agreedBiasDirection || '';
   result.tfStatus = charts.length === 1 ? 'SINGLE'
     : higherBias !== null && lowerBias !== null ? timeframeAgreement ? 'ALIGNED' : 'CONFLICT'
       : 'SINGLE';
@@ -306,7 +318,93 @@ export function applyChartAnalyzerStrategy(
   if (!directionalRoom) failures.push('no room to the next level (needs at least 1.5x stop distance).');
   if (!(rewardRisk >= 1.5)) failures.push('real TP1 risk/reward is below 1.5R.');
 
-  if (failures.length) return setWait(result, failures.join(' '));
+  if (failures.length) {
+    const marketBlockers = failures.filter((failure) =>
+      failure.includes('no room to the next level')
+      || failure.includes('real TP1 risk/reward is below 1.5R')
+      || failure.includes('no visible swing target exists beyond the entry.')
+      || failure.includes('stop distance is outside 0.5x–4x the average entry-candle range.')
+      || failure.includes('high volatility, wait for structure'),
+    );
+    const limitBlockersAllowed = marketBlockers.length > 0 && marketBlockers.length === failures.length;
+    const canConsiderLimitPlan = charts.length > 1
+      && timeframeAgreementWithDirection
+      && limitBlockersAllowed
+      && nearestStopSwing !== null
+      && stop !== null
+      && stopRangeMultiple >= 0.5
+      && stopRangeMultiple <= 4;
+
+    if (canConsiderLimitPlan) {
+      const retestLevels = visibleSwingValues(entryChart, direction === 'BUY' ? 'swingLows' : 'swingHighs')
+        .filter((level) => direction === 'BUY' ? level < screenshotPrice : level > screenshotPrice)
+        .sort((left, right) => direction === 'BUY' ? right - left : left - right);
+      const planEntry = retestLevels[0] ?? null;
+      const planStopStructures = planEntry === null ? [] : visibleSwingValues(entryChart, direction === 'BUY' ? 'swingLows' : 'swingHighs')
+        .filter((level) => direction === 'BUY' ? level < planEntry : level > planEntry)
+        .sort((left, right) => direction === 'BUY' ? right - left : left - right);
+      const planStopStructure = planStopStructures[0] ?? null;
+      const planBuffer = Math.max(tick, averageRange * 0.5);
+      const planStop = planStopStructure === null ? null : direction === 'BUY'
+        ? Math.floor((planStopStructure - planBuffer) / tick) * tick
+        : Math.ceil((planStopStructure + planBuffer) / tick) * tick;
+      const planTargetLevels = direction === 'BUY'
+        ? visibleHighs.filter((level) => level > Math.max(planEntry ?? Number.POSITIVE_INFINITY, screenshotPrice))
+        : visibleLows.filter((level) => level < Math.min(planEntry ?? Number.NEGATIVE_INFINITY, screenshotPrice)).slice().reverse();
+      const planTarget1 = planTargetLevels[0] ?? null;
+      const planTarget2 = planTargetLevels[1] ?? null;
+      const planTarget3 = planTargetLevels[2] ?? null;
+      const planRisk = planEntry === null || planStop === null ? 0 : Math.abs(planEntry - planStop);
+      const planReward = planEntry === null || planTarget1 === null ? 0 : Math.abs(planTarget1 - planEntry);
+      const planRewardRisk = planRisk > 0 ? planReward / planRisk : 0;
+      const planStopRangeMultiple = planRisk / averageRange;
+      const validPlanOrder = planEntry !== null && planStop !== null && planTarget1 !== null && (direction === 'BUY'
+        ? planStop < planEntry && planEntry < planTarget1
+        : planTarget1 < planEntry && planEntry < planStop);
+      const validPlan = validPlanOrder
+        && planRewardRisk >= 1.5
+        && planStopRangeMultiple >= 0.5
+        && planStopRangeMultiple <= 4;
+
+      if (validPlan && planEntry !== null && planStop !== null && planTarget1 !== null) {
+        const planScore = Math.min(80, Math.max(35,
+          50 + Math.min(15, Math.floor((planRewardRisk - 1.5) * 10)) - (hasSpike ? 15 : 0),
+        ));
+        const formattedPlanTargets = [planTarget1, planTarget2, planTarget3].map((level) =>
+          level === null ? '' : formatPrice(level, precision),
+        );
+        const expiryMinutes = (timeframeMinutes(entryChart.timeframe) || 0) * 8;
+        result.trade = direction;
+        result.status = 'PLANNED';
+        result.entryType = `${direction} LIMIT`;
+        result.limitPlanValidated = true;
+        result.limitExpiryCandles = 8;
+        result.limitExpiryTimeframe = String(entryChart.timeframe || '');
+        result.limitExpiryMinutes = expiryMinutes;
+        result.limitExpiryLabel = `8 ${entryChart.timeframe} candles`;
+        result.entry = formatPrice(planEntry, precision);
+        result.triggerPrice = result.entry;
+        result.stopLoss = formatPrice(planStop, precision);
+        result.tp1 = formattedPlanTargets[0];
+        result.tp2 = formattedPlanTargets[1];
+        result.tp3 = formattedPlanTargets[2];
+        result.riskReward = `1:${planRewardRisk.toFixed(2)}`;
+        result.confidence = planScore;
+        result.reasoning = appendField(result.reasoning,
+          `${direction} LIMIT plan at the visible retest level ${result.entry}; TP1 is the visible swing at ${result.tp1} (${planRewardRisk.toFixed(2)}R).`,
+        );
+        result.warnings = appendField(result.warnings,
+          `Planned, not active until price reaches entry; expires after 8 ${entryChart.timeframe} candles.${hasSpike ? ' High volatility, wait for structure; this limit idea has low confidence.' : ''}`,
+        );
+        return result;
+      }
+    }
+
+    return setWait(result, failures.join(' ') || 'no valid visible retest level supports a pending plan.');
+  }
+  if (modelDirection !== 'BUY' && modelDirection !== 'SELL') {
+    return setWait(result, 'the timeframes agree, but no market-entry distance or risk/reward block justifies a limit plan.');
+  }
   if (stop === null) return setWait(result, 'no visible swing is available for a structural stop.');
 
   const stopScore = stopRangeMultiple >= 0.75 && stopRangeMultiple <= 3 ? 15 : 10;

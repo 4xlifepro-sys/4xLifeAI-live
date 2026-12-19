@@ -82,14 +82,20 @@ test('EURUSD 15M golden price 1.0737 uses screenshot level targets', () => {
   assert.equal(result.confidence, 65);
 });
 
-test('BUY waits when nearest resistance is only three pips away', () => {
+test('uses BUY LIMIT when nearby resistance blocks the market entry but retest passes', () => {
   const input = setup('BUY');
   input.charts[0].swingHighs = [1.0740, 1.0780];
   input.charts[1].swingHighs = [1.0740, 1.0775];
+  input.charts[1].swingLows = [1.0722, 1.0728];
   const result = resultFor(input);
-  assert.equal(result.trade, 'WAIT');
-  assert.match(result.warnings, /no room to the next level/i);
-  assert.equal(result.confidence, 15);
+  assert.equal(result.trade, 'BUY');
+  assert.equal(result.status, 'PLANNED');
+  assert.equal(result.entryType, 'BUY LIMIT');
+  assert.equal(result.entry, '1.07280');
+  assert.equal(result.tp1, '1.07400');
+  assert.ok(Number(result.riskReward.split(':')[1]) >= 1.5);
+  assert.equal(result.limitExpiryCandles, 8);
+  assert.equal(result.limitPlanValidated, true);
 });
 
 test('SELL mirror passes with visible lower targets and real R:R', () => {
@@ -99,7 +105,7 @@ test('SELL mirror passes with visible lower targets and real R:R', () => {
   assert.match(result.riskReward, /^1:1\./);
 });
 
-test('waits when real TP1 R:R is below 1.5', () => {
+test('BUY waits when the nearest visible target cannot satisfy 1.5R', () => {
   const input = setup('BUY');
   input.charts[0].swingHighs = [1.0740];
   input.charts[1].swingHighs = [1.0740];
@@ -108,12 +114,16 @@ test('waits when real TP1 R:R is below 1.5', () => {
   assert.match(result.warnings, /risk\/reward is below 1\.5R/i);
 });
 
-test('waits after an entry-timeframe spike in the last three candles', () => {
+test('uses a low-confidence BUY LIMIT after a spike when the retest plan is valid', () => {
   const input = setup('BUY');
   input.charts[1].recentCandleRanges = [...normalRanges.slice(0, 17), 0.0003, 0.0003, 0.0011];
   const result = resultFor(input);
-  assert.equal(result.trade, 'WAIT');
+  assert.equal(result.trade, 'BUY');
+  assert.equal(result.status, 'PLANNED');
+  assert.equal(result.entryType, 'BUY LIMIT');
   assert.match(result.warnings, /high volatility, wait for structure/i);
+  assert.ok(Number(result.confidence) < 55);
+  assert.equal(result.limitExpiryCandles, 8);
 });
 
 test('waits when higher-timeframe bearish structure conflicts with BUY', () => {
@@ -231,6 +241,48 @@ test('unknown timeframe clears the timeframe label but keeps visible wait levels
   assert.notEqual(result.support, 'N/A');
   assert.notEqual(result.resistance, 'N/A');
   assert.doesNotMatch(`${result.reasoning} ${result.warnings} ${result.timeframe}`, /null|Strategy gate|evidence is missing/i);
+});
+
+test('XAUUSD rally golden creates a visible-level BUY LIMIT plan', () => {
+  const input = setup('BUY');
+  input.instrument = 'XAUUSD';
+  input.timeframe = '1H/15M';
+  input.screenshotMarketPrice = '4173.165';
+  input.charts[0].visiblePriceRange = { low: 4100, high: 4200 };
+  input.charts[0].swingHighs = [4158, 4197];
+  input.charts[0].swingLows = [4145, 4157];
+  input.charts[0].recentCandleRanges = Array.from({ length: 20 }, () => 4.2);
+  input.charts[1].visiblePriceRange = { low: 4100, high: 4200 };
+  input.charts[1].swingHighs = [4158, 4197];
+  input.charts[1].swingLows = [4145, 4157];
+  input.charts[1].recentCandleRanges = Array.from({ length: 20 }, () => 4.2);
+  const result = resultFor(input);
+  assert.equal(result.trade, 'BUY', result.warnings);
+  assert.equal(result.status, 'PLANNED');
+  assert.equal(result.entryType, 'BUY LIMIT');
+  assert.equal(result.entry, '4157.00');
+  assert.ok(Math.abs(Number(result.stopLoss) - 4143) <= 0.2);
+  assert.equal(result.tp1, '4197.00');
+  assert.ok(Math.abs(Number(result.riskReward.split(':')[1]) - 2.84) < 0.1);
+  assert.equal(result.limitExpiryCandles, 8);
+  assert.equal(result.limitExpiryMinutes, 120);
+});
+
+test('SELL LIMIT selects a visible retest, structural stop, and support target', () => {
+  const input = setup('SELL');
+  for (const chart of input.charts) {
+    chart.swingHighs = [1.0770, 1.0756, 1.0752];
+    chart.swingLows = [1.0760, 1.0755, 1.0732];
+    chart.recentCandleRanges = Array.from({ length: 20 }, () => 0.001);
+  }
+  const result = resultFor(input);
+  assert.equal(result.trade, 'SELL');
+  assert.equal(result.status, 'PLANNED');
+  assert.equal(result.entryType, 'SELL LIMIT');
+  assert.equal(result.entry, '1.07520');
+  assert.equal(result.tp1, '1.07320');
+  assert.ok(Number(result.riskReward.split(':')[1]) >= 1.5);
+  assert.equal(result.limitExpiryCandles, 8);
 });
 
 test('shows N/A support and resistance only when no swing levels were returned', () => {
