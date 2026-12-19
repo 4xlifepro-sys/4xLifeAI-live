@@ -225,6 +225,7 @@ export function applyChartAnalyzerStrategy(
   if (!(rewardRisk >= 1.5)) failures.push('real TP1 risk/reward is below 1.5R.');
 
   if (failures.length) return setWait(result, failures.join(' '));
+  if (stop === null) return setWait(result, 'no visible swing is available for a structural stop.');
 
   const stopScore = stopRangeMultiple >= 0.75 && stopRangeMultiple <= 3 ? 15 : 10;
   const roomScore = 10 + Math.min(5, Math.floor((roomMultiple - 1.5) * 5));
