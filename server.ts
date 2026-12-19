@@ -1955,7 +1955,7 @@ IMPORTANT: Analyze every attached screenshot in full. For the current price, use
 
 Determine:
 1. Trend and market structure for each chart separately (higher highs/higher lows, lower highs/lower lows, or mixed)
-2. Visible swing highs and swing lows for each chart, each as exact numeric prices read from the price axis
+2. The chart's visiblePriceRange as the lowest and highest visible price-axis labels; return null if either is unreadable. Return swingHighs and swingLows in chronological order, oldest first, with exact prices read from the axis
 3. For each chart, the full high-minus-low ranges of its most recent 20 visible candles, oldest to newest; use only clearly readable candle bounds and return an empty array if they cannot be measured reliably
 4. Support and resistance are computed by the server from the returned swing levels; do not invent or round them
 5. Momentum (Strong/Weak/Exhausted)
@@ -1992,8 +1992,8 @@ MULTI-CHART RULES (apply when two screenshots are attached):
 - Do not add a timeframe-alignment confidence bonus; the server applies it only after both visible labels are verified.
 - When only one chart is attached: set tfStatus = "SINGLE", tfNote = "".
 
-CRITICAL RULES FOR SIGNAL GENERATION:
-- Use real visible swing structure only. For BUY, the higher-timeframe screenshot must show higher highs AND higher lows, or a clearly labeled upward break of structure. A bounce within lower highs and lower lows is bearish, not bullish. For SELL, require lower highs AND lower lows, or a clearly labeled downward break of structure.
+- The server determines each chart's directional bias from its ordered swingHighs and swingLows only: the last two highs and lows both rising means bullish; both falling means bearish; otherwise the bias is unclear. Gemini trend labels are descriptive hints only and never decide bias.
+- Use real visible swing structure only. For BUY, the last two visible swing highs and swing lows must both rise. A bounce within lower highs and lower lows is bearish, not bullish. For SELL, the last two visible swing highs and swing lows must both fall.
 - With two screenshots, the lower timeframe must agree with the higher-timeframe direction. Any disagreement means WAIT.
 - Do not produce a trade when setup structure is mixed, missing, or unsupported by clearly visible evidence.
 - Entry is the right-axis last-price tag on the lowest-timeframe screenshot. Ignore any crosshair value, tag with a “+” crosshair icon, OHLC header, broker BUY/SELL spread box, or rounded price estimate.
@@ -2016,6 +2016,7 @@ Return the analysis in this exact JSON format:
       "timeframe": "visible label from this image",
       "trend": "Bullish/Bearish/Range",
       "marketStructure": "HH + HL, LL + LH, explicit BOS UP/DOWN, or Mixed / Unclear",
+      "visiblePriceRange": {"low": 1.0700, "high": 1.0810},
       "swingHighs": [1.0742, 1.0751],
       "swingLows": [1.0728, 1.0719],
       "recentCandleRanges": [0.0002, 0.0003]
@@ -2060,7 +2061,7 @@ Return the analysis in this exact JSON format:
           parts
         }],
         config: {
-          temperature: 0.3,
+          temperature: 0,
           responseMimeType: 'application/json'
         }
       });

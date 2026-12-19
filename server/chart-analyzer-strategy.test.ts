@@ -9,35 +9,39 @@ function setup(direction: 'BUY' | 'SELL' | 'WAIT' = 'BUY') {
     ? [
         {
           timeframe: '1H',
+          visiblePriceRange: { low: 1.068, high: 1.081 },
           trend: 'Bullish',
           marketStructure: 'HH + HL',
           swingHighs: [1.0760, 1.0780, 1.0810],
-          swingLows: [1.0726, 1.0708],
+          swingLows: [1.0708, 1.0726],
           recentCandleRanges: [...normalRanges],
         },
         {
           timeframe: '15M',
+          visiblePriceRange: { low: 1.068, high: 1.081 },
           trend: 'Bullish',
           marketStructure: 'HH + HL',
           swingHighs: [1.0752, 1.0775, 1.0800],
-          swingLows: [1.0728, 1.0719],
+          swingLows: [1.0719, 1.0728],
           recentCandleRanges: [...normalRanges],
         },
       ]
     : [
         {
           timeframe: '1H',
+          visiblePriceRange: { low: 1.068, high: 1.081 },
           trend: 'Bearish',
           marketStructure: 'LL + LH',
-          swingHighs: [1.0746, 1.0760, 1.0780],
+          swingHighs: [1.0780, 1.0760, 1.0746],
           swingLows: [1.0710, 1.0690],
           recentCandleRanges: [...normalRanges],
         },
         {
           timeframe: '15M',
+          visiblePriceRange: { low: 1.068, high: 1.081 },
           trend: 'Bearish',
           marketStructure: 'LL + LH',
-          swingHighs: [1.0745, 1.0752, 1.0770],
+          swingHighs: [1.0770, 1.0752, 1.0745],
           swingLows: [1.0721, 1.0700, 1.0680],
           recentCandleRanges: [...normalRanges],
         },
@@ -116,6 +120,8 @@ test('waits when higher-timeframe bearish structure conflicts with BUY', () => {
   const input = setup('BUY');
   input.charts[0].trend = 'Bearish';
   input.charts[0].marketStructure = 'LL + LH';
+  input.charts[0].swingHighs = [1.0780, 1.0760];
+  input.charts[0].swingLows = [1.0710, 1.0690];
   const result = resultFor(input);
   assert.equal(result.trade, 'WAIT');
   assert.match(result.warnings, /higher-timeframe structure does not support BUY/i);
@@ -124,8 +130,8 @@ test('waits when higher-timeframe bearish structure conflicts with BUY', () => {
 
 test('waits for a stop tighter than half an average candle range', () => {
   const input = setup('BUY');
-  input.charts[0].swingLows = [1.07365, 1.0734];
-  input.charts[1].swingLows = [1.07365, 1.0734];
+  input.charts[0].swingLows = [1.0734, 1.07365];
+  input.charts[1].swingLows = [1.0734, 1.07365];
   const result = resultFor(input);
   assert.equal(result.trade, 'WAIT');
   assert.match(result.warnings, /stop distance is outside 0\.5x–4x/i);
@@ -133,8 +139,8 @@ test('waits for a stop tighter than half an average candle range', () => {
 
 test('waits for a stop wider than four average candle ranges', () => {
   const input = setup('BUY');
-  input.charts[0].swingLows = [1.0700, 1.0680];
-  input.charts[1].swingLows = [1.0700, 1.0680];
+  input.charts[0].swingLows = [1.0680, 1.0700];
+  input.charts[1].swingLows = [1.0680, 1.0700];
   const result = resultFor(input);
   assert.equal(result.trade, 'WAIT');
   assert.match(result.warnings, /stop distance is outside 0\.5x–4x/i);
@@ -142,8 +148,8 @@ test('waits for a stop wider than four average candle ranges', () => {
 
 test('moves a round-number stop one tick beyond the visible swing buffer', () => {
   const input = setup('BUY');
-  input.charts[0].swingLows = [1.07303, 1.0708];
-  input.charts[1].swingLows = [1.07303, 1.0719];
+  input.charts[0].swingLows = [1.0708, 1.07303];
+  input.charts[1].swingLows = [1.0719, 1.07303];
   const result = resultFor(input);
   assert.equal(result.trade, 'BUY');
   assert.equal(result.stopLoss, '1.07299');
@@ -188,23 +194,28 @@ test('XAUUSD WAIT retains visible levels and names both timeframe structures', (
   input.screenshotMarketPrice = '4054.675';
   input.entry = '4054.675';
   input.charts[0].timeframe = 'H1';
-  input.charts[0].trend = 'Bearish';
-  input.charts[0].marketStructure = 'LL + LH';
-  input.charts[0].swingHighs = [4059.8, 4061.1];
-  input.charts[0].swingLows = [4029.7, 4028.2];
+  input.charts[0].visiblePriceRange = { low: 3960, high: 4180 };
+  input.charts[0].trend = 'Bullish';
+  input.charts[0].marketStructure = 'HH + HL';
+  input.charts[0].swingHighs = [4061.1, 4059.8, 5000];
+  input.charts[0].swingLows = [3968.1, 4030.0, 3000];
   input.charts[1].timeframe = 'M15';
-  input.charts[1].trend = 'Bullish';
-  input.charts[1].marketStructure = 'HH + HL';
-  input.charts[1].swingHighs = [4060.3];
-  input.charts[1].swingLows = [4029.9];
+  input.charts[1].visiblePriceRange = { low: 4025, high: 4075 };
+  input.charts[1].trend = 'Bearish';
+  input.charts[1].marketStructure = 'LL + LH';
+  input.charts[1].swingHighs = [4059.8, 4062.0];
+  input.charts[1].swingLows = [4028.5, 4029.9];
 
   const result = applyChartAnalyzerStrategy(input, ['H1', 'M15']);
   assert.equal(result.trade, 'WAIT');
+  assert.equal(result.trend, 'Bearish');
   assert.equal(result.screenshotMarketPrice, '4054.675');
   assert.equal(result.timeframe, '1H/15M');
   assert.equal(result.tfStatus, 'CONFLICT');
   assert.ok(Number(result.support) >= 4028 && Number(result.support) <= 4030);
+  assert.ok(Number(result.support) < Number(result.screenshotMarketPrice));
   assert.ok(Number(result.resistance) >= 4059 && Number(result.resistance) <= 4060);
+  assert.ok(Number(result.resistance) > Number(result.screenshotMarketPrice));
   const userText = `${result.reasoning} ${result.warnings} ${result.timeframe} ${result.tfNote}`;
   assert.match(userText, /1H.*bearish.*15M.*rising/i);
   assert.doesNotMatch(userText, /null|Strategy gate|evidence is missing/i);

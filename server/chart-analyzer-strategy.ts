@@ -5,6 +5,7 @@ export interface ChartStructureEvidence {
   swingHighs?: unknown;
   swingLows?: unknown;
   recentCandleRanges?: unknown;
+  visiblePriceRange?: unknown;
 }
 
 export interface ChartAnalyzerStrategyResult {
@@ -56,29 +57,60 @@ function timeframeMinutes(value: unknown): number | null {
   return null;
 }
 
-function structureBias(chart: ChartStructureEvidence): 'BUY' | 'SELL' | null {
-  const structure = String(chart.marketStructure || '').toUpperCase();
-  const hasHigherHighs = /\bHH\b/.test(structure) || /higher\s+highs?/.test(structure.toLowerCase());
-  const hasHigherLows = /\bHL\b/.test(structure) || /higher\s+lows?/.test(structure.toLowerCase());
-  const hasLowerHighs = /\bLH\b/.test(structure) || /lower\s+highs?/.test(structure.toLowerCase());
-  const hasLowerLows = /\bLL\b/.test(structure) || /lower\s+lows?/.test(structure.toLowerCase());
-  const bullishBreak = /(?:\bBOS\b|break\s+of\s+structure).{0,20}\b(?:UP|BULLISH|HIGHER)\b/i.test(structure)
-    || /\b(?:UP|BULLISH|HIGHER)\b.{0,20}(?:\bBOS\b|break\s+of\s+structure)/i.test(structure);
-  const bearishBreak = /(?:\bBOS\b|break\s+of\s+structure).{0,20}\b(?:DOWN|BEARISH|LOWER)\b/i.test(structure)
-    || /\b(?:DOWN|BEARISH|LOWER)\b.{0,20}(?:\bBOS\b|break\s+of\s+structure)/i.test(structure);
-  const bullish = (hasHigherHighs && hasHigherLows) || bullishBreak;
-  const bearish = (hasLowerHighs && hasLowerLows) || bearishBreak;
-  if (bullish === bearish) return null;
-  return bullish ? 'BUY' : 'SELL';
+function visiblePriceBounds(chart: ChartStructureEvidence): { low: number; high: number } | null {
+  if (!chart.visiblePriceRange || typeof chart.visiblePriceRange !== 'object') return null;
+  const range = chart.visiblePriceRange as { low?: unknown; high?: unknown };
+  const low = priceValue(range.low);
+  const high = priceValue(range.high);
+  return low !== null && high !== null && low <= high ? { low, high } : null;
 }
 
-function chartTrendBias(chart: ChartStructureEvidence): 'BUY' | 'SELL' | null {
-  const structure = structureBias(chart);
-  if (structure) return structure;
-  const trend = String(chart.trend || '').trim().toLowerCase();
-  if (trend.includes('bull')) return 'BUY';
-  if (trend.includes('bear')) return 'SELL';
+function visibleSwingValues(chart: ChartStructureEvidence, field: 'swingHighs' | 'swingLows'): number[] {
+  const bounds = visiblePriceBounds(chart);
+  if (!bounds) return [];
+  return positiveValues(chart[field]).filter((level) => level >= bounds.low && level <= bounds.high);
+}
+
+function structureBias(chart: ChartStructureEvidence, currentPrice?: number): 'BUY' | 'SELL' | null {
+  const highs = visibleSwingValues(chart, 'swingHighs');
+  const lows = visibleSwingValues(chart, 'swingLows');
+  if (highs.length < 2 || lows.length < 2) return null;
+  const previousHigh = highs[highs.length - 2];
+  const latestHigh = highs[highs.length - 1];
+  const previousLow = lows[lows.length - 2];
+  const latestLow = lows[lows.length - 1];
+  const higherHighs = latestHigh > previousHigh;
+  const lowerHighs = latestHigh < previousHigh;
+  const higherLows = latestLow > previousLow;
+  const lowerLows = latestLow < previousLow;
+  if (higherHighs && higherLows) return 'BUY';
+  if (lowerHighs && lowerLows) return 'SELL';
+  const bounds = visiblePriceBounds(chart);
+  if (bounds && currentPrice !== undefined) {
+    const midpoint = (bounds.low + bounds.high) / 2;
+    if (lowerHighs && currentPrice < midpoint) return 'SELL';
+    if (higherHighs && currentPrice > midpoint) return 'BUY';
+  }
   return null;
+}
+
+function structureLabel(chart: ChartStructureEvidence, currentPrice?: number): string {
+  const highs = visibleSwingValues(chart, 'swingHighs');
+  const lows = visibleSwingValues(chart, 'swingLows');
+  const bias = structureBias(chart, currentPrice);
+  if (bias === 'BUY') {
+    return highs.length > 1 && lows.length > 1 && highs[highs.length - 1] > highs[highs.length - 2]
+      && lows[lows.length - 1] > lows[lows.length - 2] ? 'HH + HL' : 'Higher highs; price in upper half';
+  }
+  if (bias === 'SELL') {
+    return highs.length > 1 && lows.length > 1 && highs[highs.length - 1] < highs[highs.length - 2]
+      && lows[lows.length - 1] < lows[lows.length - 2] ? 'LH + LL' : 'Lower highs; price in lower half';
+  }
+  return 'Mixed / Unclear';
+}
+
+function chartTrendBias(chart: ChartStructureEvidence, currentPrice?: number): 'BUY' | 'SELL' | null {
+  return structureBias(chart, currentPrice);
 }
 
 function appendField(value: unknown, note: string): string {
@@ -100,13 +132,6 @@ function formatPrice(value: number, digits: number): string {
 function distinctLevels(levels: number[], tick: number): number[] {
   return [...levels].sort((left, right) => left - right).filter((level, index, ordered) =>
     index === 0 || Math.abs(level - ordered[index - 1]) >= tick * 0.5,
-  );
-}
-
-function closestLevel(levels: number[], reference: number): number | null {
-  if (!levels.length) return null;
-  return levels.reduce((closest, level) =>
-    Math.abs(level - reference) < Math.abs(closest - reference) ? level : closest,
   );
 }
 
@@ -151,38 +176,31 @@ export function applyChartAnalyzerStrategy(
   }
   const precision = symbolPrecision(result.instrument);
   const tick = 10 ** -precision;
-  const visibleHighs = distinctLevels(rawCharts.flatMap((chart) => positiveValues(chart.swingHighs)), 10 ** -precision);
-  const visibleLows = distinctLevels(rawCharts.flatMap((chart) => positiveValues(chart.swingLows)), 10 ** -precision);
   const screenshotPrice = priceValue(result.screenshotMarketPrice);
   if (!screenshotPrice) {
     result.screenshotMarketPrice = 'N/A';
     result.entry = 'N/A';
-    result.support = visibleLows.length ? formatPrice(visibleLows[visibleLows.length - 1], precision) : 'N/A';
-    result.resistance = visibleHighs.length ? formatPrice(visibleHighs[0], precision) : 'N/A';
+    result.support = 'N/A';
+    result.resistance = 'N/A';
     return setWait(result, 'the right-axis last price could not be read; the visible chart levels are for context only.');
   }
 
-
+  const visibleHighs = distinctLevels(rawCharts.flatMap((chart) => visibleSwingValues(chart, 'swingHighs')), tick);
+  const visibleLows = distinctLevels(rawCharts.flatMap((chart) => visibleSwingValues(chart, 'swingLows')), tick);
   result.screenshotMarketPrice = String(result.screenshotMarketPrice).trim();
   result.entry = result.screenshotMarketPrice;
 
   const timeframeIndexes = normalizedVisibleTimeframes
     .map((timeframe, index) => ({ timeframe, index }))
     .filter((item): item is { timeframe: string; index: number } => item.timeframe !== null);
-  const allHighs = distinctLevels(rawCharts.flatMap((chart) => positiveValues(chart.swingHighs)), tick);
-  const allLows = distinctLevels(rawCharts.flatMap((chart) => positiveValues(chart.swingLows)), tick);
+  const allHighs = visibleHighs;
+  const allLows = visibleLows;
   const supportLevels = allLows.filter((level) => level < screenshotPrice);
   const resistanceLevels = allHighs.filter((level) => level > screenshotPrice);
   const nearestSupport = supportLevels.length ? supportLevels[supportLevels.length - 1] : null;
   const nearestResistance = resistanceLevels.length ? resistanceLevels[0] : null;
-  const fallbackSupport = closestLevel(allLows, screenshotPrice);
-  const fallbackResistance = closestLevel(allHighs, screenshotPrice);
-  result.support = nearestSupport === null
-    ? fallbackSupport === null ? 'N/A' : formatPrice(fallbackSupport, precision)
-    : formatPrice(nearestSupport, precision);
-  result.resistance = nearestResistance === null
-    ? fallbackResistance === null ? 'N/A' : formatPrice(fallbackResistance, precision)
-    : formatPrice(nearestResistance, precision);
+  result.support = nearestSupport === null ? 'N/A' : formatPrice(nearestSupport, precision);
+  result.resistance = nearestResistance === null ? 'N/A' : formatPrice(nearestResistance, precision);
 
   const hasInvalidVisibleTimeframe = normalizedVisibleTimeframes.some((timeframe) => timeframe === null);
   const hasMisalignedChartEvidence = timeframeIndexes.some(({ timeframe, index }) =>
@@ -202,17 +220,14 @@ export function applyChartAnalyzerStrategy(
   );
   const higherChart = orderedCharts[0];
   const entryChart = orderedCharts[orderedCharts.length - 1];
-  const higherStructureBias = structureBias(higherChart);
-  const higherTrend = String(higherChart.trend || '').trim();
+  const higherStructureBias = structureBias(higherChart, screenshotPrice);
   result.trend = higherStructureBias === 'BUY'
     ? 'Bullish'
-    : higherStructureBias === 'SELL'
-      ? 'Bearish'
-      : /^(bullish|bearish|range)$/i.test(higherTrend) ? higherTrend : 'Range';
-  result.marketStructure = String(higherChart.marketStructure || result.marketStructure || 'Mixed / Unclear');
+    : higherStructureBias === 'SELL' ? 'Bearish' : 'Range';
+  result.marketStructure = structureLabel(higherChart, screenshotPrice);
   const direction = String(result.trade || '').trim().toUpperCase();
-  const higherBias = structureBias(higherChart);
-  const lowerBias = chartTrendBias(entryChart);
+  const higherBias = higherStructureBias;
+  const lowerBias = chartTrendBias(entryChart, screenshotPrice);
   const timeframeAgreement = charts.length === 1
     ? higherBias !== null
     : higherBias !== null && lowerBias !== null && higherBias === lowerBias;
@@ -248,8 +263,8 @@ export function applyChartAnalyzerStrategy(
   const hasSpike = ranges.slice(-3).some((range) => range > averageRange * 3);
 
   const swingStopLevels = (direction === 'BUY'
-    ? positiveValues(entryChart.swingLows).filter((level) => level < screenshotPrice)
-    : positiveValues(entryChart.swingHighs).filter((level) => level > screenshotPrice))
+    ? visibleSwingValues(entryChart, 'swingLows').filter((level) => level < screenshotPrice)
+    : visibleSwingValues(entryChart, 'swingHighs').filter((level) => level > screenshotPrice))
     .sort((left, right) => left - right);
   const nearestStopSwing = direction === 'BUY'
     ? (swingStopLevels.length ? swingStopLevels[swingStopLevels.length - 1] : null)
