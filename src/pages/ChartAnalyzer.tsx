@@ -91,7 +91,7 @@ export default function ChartAnalyzer() {
   const [analysisStep, setAnalysisStep] = useState(0);
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [error, setError] = useState<string>('');
-  const [usage, setUsage] = useState(0);
+  const [usage, setUsage] = useState<number | null>(null);
   const [isPro, setIsPro] = useState(false);
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
   const [showNewsDetail, setShowNewsDetail] = useState(false);
@@ -105,38 +105,19 @@ export default function ChartAnalyzer() {
   useEffect(() => {
     const checkUserStatus = async () => {
       try {
-        const { data: { user } } = await supabase.auth.getUser();
-        
-        if (user?.email) {
-          const { data: sessionData } = await supabase.auth.getSession();
-          const accessToken = sessionData.session?.access_token;
-          if (accessToken) {
-            const subscriptionRes = await fetch('/api/auth/subscription', {
-              headers: { 'Authorization': `Bearer ${accessToken}` }
-            });
-            if (subscriptionRes.ok) {
-              const subscription = await subscriptionRes.json();
-              setIsPro(subscription?.isPro === true);
-            }
-          }
-
-          const usageKey = `4xlifeai_usage_${user.email}`;
-          const dateKey = `4xlifeai_date_${user.email}`;
-          
-          const savedUsage = localStorage.getItem(usageKey);
-          const savedDate = localStorage.getItem(dateKey);
-          const today = new Date().toDateString();
-
-          if (savedDate !== today) {
-            localStorage.setItem(dateKey, today);
-            localStorage.setItem(usageKey, '0');
-            setUsage(0);
-          } else if (savedUsage) {
-            setUsage(parseInt(savedUsage, 10));
-          }
-        }
-      } catch (e) {
-        console.error('Failed to check status:', e);
+        const { data: { session } } = await supabase.auth.getSession();
+        const accessToken = session?.access_token;
+        if (!accessToken) return;
+        const response = await fetch('/api/chart-analyzer/usage', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (!response.ok) return;
+        const data = await response.json();
+        setUsage(Number(data.usage) || 0);
+        setIsPro(data.plan === 'PRO');
+        if (data.limits) setLimits(data.limits);
+      } catch {
+        setUsage(null);
       }
     };
     
@@ -196,11 +177,6 @@ export default function ChartAnalyzer() {
 
   const handleAnalyze = async () => {
     if (!selectedImage) return;
-    if (isPro) {
-      if (usage >= limits.proDaily) { setError(`Daily Pro limit reached (${limits.proDaily}/${limits.proDaily}). Reset at UTC 00:00.`); return; }
-    } else {
-      if (usage >= limits.freeDaily) { setError(`Daily free limit reached (${limits.freeDaily}/${limits.freeDaily}). Upgrade to Pro for ${limits.proDaily} daily analyses!`); return; }
-    }
     setIsAnalyzing(true); setAnalysisStep(0); setResult(null); setError(''); setShowNewsDetail(false);
     try {
       const timeframeImageBase64 = await createTimeframeHeaderCrop(selectedImage);
@@ -212,29 +188,31 @@ export default function ChartAnalyzer() {
         timeframeImageBase64_2,
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
-      let res = await fetch('/api/chart-analyzer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: requestBody });
+      const { data: { session } } = await supabase.auth.getSession();
+      const requestHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (session?.access_token) requestHeaders.Authorization = `Bearer ${session.access_token}`;
+      let res = await fetch('/api/chart-analyzer', { method: 'POST', headers: requestHeaders, body: requestBody });
       
       if (res.status === 503) {
         setAnalysisStep(analysisStep);
         await new Promise(r => setTimeout(r, 3000));
-        res = await fetch('/api/chart-analyzer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: requestBody });
+        res = await fetch('/api/chart-analyzer', { method: 'POST', headers: requestHeaders, body: requestBody });
       }
       
       const data = await res.json();
       if (data.success) {
         setResult(data.analysis);
-        const newUsage = usage + 1; 
-        setUsage(newUsage);
-        
-        const { data: { user } } = await supabase.auth.getUser();
-        if (user?.email) {
-          localStorage.setItem(`4xlifeai_usage_${user.email}`, newUsage.toString());
-        }
+        if (Number.isFinite(Number(data.usage?.count))) setUsage(Number(data.usage.count));
         
         setTimeout(() => { resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 300);
       } else {
         const errMsg = data.error || '';
-        if (errMsg.includes('high demand') || errMsg.includes('UNAVAILABLE') || errMsg.includes('429')) {
+        if (errMsg.includes('Please sign in') || res.status === 401) {
+          setError('Please sign in to use Chart Analyzer.');
+        } else if (res.status === 429 && data.usage !== undefined) {
+          if (Number.isFinite(Number(data.usage))) setUsage(Number(data.usage));
+          setError(data.error || 'You have reached your daily Chart Analyzer limit. Please try again after 00:00 UTC or upgrade your plan.');
+        } else if (errMsg.includes('high demand') || errMsg.includes('UNAVAILABLE') || errMsg.includes('429')) {
           setError('The AI is temporarily busy. Please wait 30 seconds and try again.');
         } else {
           setError(errMsg || 'Failed to analyze chart. Please try again.');
@@ -331,7 +309,7 @@ export default function ChartAnalyzer() {
               <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></span> 4xLifeAI Engine
             </span>
             <span className="text-slate-600">•</span>
-            <span className="text-slate-400 font-medium">{isPro ? `${usage}/${limits.proDaily} Pro Daily` : `${usage}/${limits.freeDaily} Free Daily`}</span>
+            <span className="text-slate-400 font-medium">{usage === null ? '—' : `${usage}/${isPro ? limits.proDaily : limits.freeDaily} ${isPro ? 'Pro' : 'Free'} Daily`}</span>
             {!isPro && (
               <>
                 <span className="text-slate-600">•</span>
@@ -418,7 +396,7 @@ export default function ChartAnalyzer() {
         )}
 
         {/* Daily Limit Warning */}
-        {usage >= limits.freeDaily && !isPro && !error && !result && (
+        {usage !== null && usage >= limits.freeDaily && !isPro && !error && !result && (
           <div className="bg-gradient-to-r from-blue-500/10 to-cyan-500/10 border border-blue-500/30 rounded-2xl p-6 text-center backdrop-blur-sm">
             <Shield className="w-6 h-6 text-cyan-400 mx-auto mb-3" />
             <h3 className="text-lg font-bold text-cyan-300 mb-2">Daily Analysis Limit Reached</h3>
@@ -434,10 +412,10 @@ export default function ChartAnalyzer() {
         <div className="flex items-center gap-3">
           <button 
             onClick={handleAnalyze} 
-            disabled={!selectedImage || isAnalyzing || (isPro ? usage >= limits.proDaily : usage >= limits.freeDaily)} 
+            disabled={!selectedImage || isAnalyzing}
             className={cn(
               "flex-1 flex items-center justify-center gap-2 py-4 rounded-xl font-bold text-sm tracking-wide transition-all",
-              !selectedImage || isAnalyzing || (isPro ? usage >= limits.proDaily : usage >= limits.freeDaily) 
+              !selectedImage || isAnalyzing
                 ? "bg-slate-700 text-slate-500 cursor-not-allowed" 
                 : "bg-gradient-to-r from-cyan-500 to-blue-500 hover:from-cyan-400 hover:to-blue-400 text-white shadow-[0_0_30px_rgba(34,211,238,0.4)] hover:shadow-[0_0_40px_rgba(34,211,238,0.5)]"
             )}

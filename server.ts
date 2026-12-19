@@ -21,8 +21,22 @@ import { startSessionMessaging, sendSessionUpdate } from "./server/sessionMessag
 import { supabase } from './server/supabase.js';
 import { formatFreeTpHitMessage, sendTelegramMessage, sendTelegramOutcomeToVipAndFree, sendTelegramToVipAndFree } from './server/telegram.js';
 
+import {
+  CHART_ANALYZER_AUTH_MESSAGE,
+  CHART_ANALYZER_DAILY_LIMIT_MESSAGE,
+  CHART_ANALYZER_RATE_LIMIT_MESSAGE,
+  MAX_CHART_REQUEST_BYTES,
+  SlidingWindowRateLimiter,
+  KeyedMutex,
+  createChartAnalyzerAuthMiddleware,
+  getDailyLimitMessage,
+  nextUtcMidnightIso,
+  parseChartImage,
+  utcDateKey,
+  type ChartImage,
+} from './server/chart-analyzer-security.js';
 import { randomUUID } from 'crypto';
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI } from '@google/genai';
 
 const adminAlertCooldown = new Map<string, number>();
 let notificationsTableAvailable = true;
@@ -44,15 +58,6 @@ type FFEvent = {
   previous: string;
   actual?: string;
 };
-
-type ChartImage = { mimeType: 'image/png' | 'image/jpeg' | 'image/webp'; data: string };
-
-function parseChartImage(value: unknown): ChartImage | null {
-  const match = String(value || '').match(/^data:(image\/(?:png|jpe?g|webp));base64,([A-Za-z0-9+/=]+)$/i);
-  if (!match) return null;
-  const mimeType = match[1].toLowerCase().replace('image/jpg', 'image/jpeg') as ChartImage['mimeType'];
-  return { mimeType, data: match[2] };
-}
 
 function normalizeVisibleTimeframe(value: unknown): string | null {
   return normalizeChartTimeframe(value);
@@ -582,7 +587,12 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json({ limit: '10mb' }));
+  app.set('trust proxy', 1);
+  const defaultJsonParser = express.json({ limit: '10mb' });
+  app.use((req, res, next) => {
+    if (req.method === 'POST' && req.path === '/api/chart-analyzer') return next();
+    return defaultJsonParser(req, res, next);
+  });
   app.use((req, res, next) => {
     res.on('finish', () => {
       if (req.path.startsWith('/api/') && res.statusCode >= 500) {
@@ -1948,8 +1958,131 @@ async function startServer() {
     }
   });
 
-  // AI Chart Analyzer Endpoint
-  app.post("/api/chart-analyzer", async (req, res) => {
+  const chartAnalyzerUserLimiter = new SlidingWindowRateLimiter(5, 60_000);
+  const chartAnalyzerIpLimiter = new SlidingWindowRateLimiter(5, 60_000);
+  const chartAnalyzerUsageMutex = new KeyedMutex();
+  const chartAnalyzerAuth = createChartAnalyzerAuthMiddleware(async (token) => {
+    if (!supabase) throw new Error('auth unavailable');
+    const { data: { user }, error } = await supabase.auth.getUser(token);
+    if (error || !user) return null;
+    return { id: user.id, email: user.email };
+  });
+  const chartAnalyzerJsonParser = express.json({ limit: MAX_CHART_REQUEST_BYTES });
+  const parseChartAnalyzerJson = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    chartAnalyzerJsonParser(req, res, (error: any) => {
+      if (!error) return next();
+      const status = error.status === 413 || error.type === 'entity.too.large' ? 413 : 400;
+      return res.status(status).json({ error: status === 413
+        ? 'The request is too large. Each uploaded image must be under 10MB.'
+        : 'Please send valid chart images and try again.' });
+    });
+  };
+  const chartAnalyzerRequestSize = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const contentLength = Number(req.headers['content-length'] || 0);
+    if (contentLength > MAX_CHART_REQUEST_BYTES) {
+      return res.status(413).json({ error: 'The request is too large. Each uploaded image must be under 10MB.' });
+    }
+    return next();
+  };
+  const readChartAnalyzerUsage = async (userId: string, date = utcDateKey()) => {
+    if (!supabase) throw new Error('usage storage unavailable');
+    const { data, error } = await supabase.auth.admin.getUserById(userId);
+    if (error || !data.user) throw new Error('usage lookup failed');
+    const saved = data.user.app_metadata?.chart_analyzer_usage;
+    const state = saved?.utcDate === date && typeof saved.count === 'number'
+      ? { utcDate: date, count: Math.max(0, saved.count), pending: Array.isArray(saved.pending) ? saved.pending : [] }
+      : { utcDate: date, count: 0, pending: [] as Array<{ id: string; createdAt: number }> };
+    state.pending = state.pending.filter((item: any) => item && Date.now() - Number(item.createdAt) < 15 * 60_000);
+    return { user: data.user, state };
+  };
+  const saveChartAnalyzerUsage = async (userId: string, state: { utcDate: string; count: number; pending: Array<{ id: string; createdAt: number }> }) => {
+    if (!supabase) throw new Error('usage storage unavailable');
+    const { data, error } = await supabase.auth.admin.getUserById(userId);
+    if (error || !data.user) throw new Error('usage lookup failed');
+    const { error: updateError } = await supabase.auth.admin.updateUserById(userId, {
+      app_metadata: { ...(data.user.app_metadata || {}), chart_analyzer_usage: state },
+    });
+    if (updateError) throw new Error('usage write failed');
+  };
+  const chartAnalyzerDailyLimit = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const user = (req as any).chartAnalyzerUser as { id: string; email?: string | null };
+    if (!user.email) return res.status(401).json({ error: CHART_ANALYZER_AUTH_MESSAGE });
+    const release = await chartAnalyzerUsageMutex.acquire(user.id);
+    let reservationId = '';
+    const reservedDate = utcDateKey();
+    try {
+      const subscription = await getUserSubscription(user.email);
+      if (subscription.error) throw subscription.error;
+      const plan = getCanonicalPlan(subscription.record);
+      const limits = getLimits();
+      const { state } = await readChartAnalyzerUsage(user.id, reservedDate);
+      const dailyLimitMessage = getDailyLimitMessage(state.count + state.pending.length, plan, limits);
+      if (dailyLimitMessage) {
+        release();
+        return res.status(429).json({ error: dailyLimitMessage, usage: state.count, plan, limits, resetsAt: nextUtcMidnightIso() });
+      }
+      reservationId = randomUUID();
+      state.pending.push({ id: reservationId, createdAt: Date.now() });
+      await saveChartAnalyzerUsage(user.id, state);
+      release();
+      let completed = false;
+      (req as any).chartAnalyzerCommitUsage = async (success: boolean) => {
+        if (completed) return;
+        const releaseFinalize = await chartAnalyzerUsageMutex.acquire(user.id);
+        try {
+          const finalizeDate = utcDateKey();
+          const latest = await readChartAnalyzerUsage(user.id, finalizeDate);
+          const pending = latest.state.pending.filter((item: any) => item.id !== reservationId);
+          const count = success ? latest.state.count + 1 : latest.state.count;
+          await saveChartAnalyzerUsage(user.id, { utcDate: finalizeDate, count, pending });
+          if (success) (req as any).chartAnalyzerUsage = { count, plan, limits };
+          completed = true;
+        } finally {
+          releaseFinalize();
+        }
+      };
+      return next();
+    } catch {
+      release();
+      console.error('[chart-analyzer] usage check failed; Gemini was not called');
+      return res.status(503).json({ error: 'Chart Analyzer limits are temporarily unavailable. Please try again.' });
+    }
+  };
+  app.get('/api/chart-analyzer/usage', chartAnalyzerAuth, async (req, res) => {
+    try {
+      const user = (req as any).chartAnalyzerUser as { id: string; email?: string | null };
+      if (!user.email) return res.status(401).json({ error: CHART_ANALYZER_AUTH_MESSAGE });
+      const subscription = await getUserSubscription(user.email);
+      if (subscription.error) throw subscription.error;
+      const plan = getCanonicalPlan(subscription.record);
+      const limits = getLimits();
+      const { state } = await readChartAnalyzerUsage(user.id);
+      return res.json({ usage: state.count, plan, limits, resetsAt: nextUtcMidnightIso() });
+    } catch {
+      return res.status(503).json({ error: 'Chart Analyzer usage is temporarily unavailable. Please try again.' });
+    }
+  });
+  app.post("/api/chart-analyzer", (req, res, next) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    if (!chartAnalyzerIpLimiter.allow(`ip:${ip}`)) {
+      return res.status(429).json({ error: CHART_ANALYZER_RATE_LIMIT_MESSAGE });
+    }
+    return next();
+  }, chartAnalyzerAuth, (req, res, next) => {
+    const user = (req as any).chartAnalyzerUser as { id: string };
+    if (!chartAnalyzerUserLimiter.allow(`user:${user.id}`)) {
+      return res.status(429).json({ error: CHART_ANALYZER_RATE_LIMIT_MESSAGE });
+    }
+    return next();
+  }, chartAnalyzerRequestSize, parseChartAnalyzerJson, (req, res, next) => {
+    const image1 = parseChartImage(req.body?.imageBase64);
+    const image2Value = req.body?.imageBase64_2;
+    const image2 = image2Value ? parseChartImage(image2Value) : null;
+    if (!image1 || (image2Value && !image2)) {
+      return res.status(400).json({ error: 'Please upload valid PNG, JPEG, or WebP chart images under 10MB each.' });
+    }
+    return next();
+  }, chartAnalyzerDailyLimit, async (req, res) => {
     let rawGeminiOutput = '';
     try {
       const { imageBase64, chartType, imageBase64_2, timezone, timeframeImageBase64, timeframeImageBase64_2 } = req.body;
@@ -2246,8 +2379,11 @@ Return the analysis in this exact JSON format:
       }
 
 
-      res.json({ success: true, analysis });
+      await (req as any).chartAnalyzerCommitUsage?.(true);
+      return res.json({ success: true, analysis, usage: (req as any).chartAnalyzerUsage });
     } catch (e: any) {
+      const finalizeUsage = (req as any).chartAnalyzerCommitUsage;
+      if (finalizeUsage) await finalizeUsage(false).catch(() => {});
       if (rawGeminiOutput) {
         console.error(`[chart-analyzer] failed run raw Gemini JSON: ${redactChartAnalyzerLog(rawGeminiOutput)}`);
       } else {
@@ -2257,17 +2393,7 @@ Return the analysis in this exact JSON format:
           message: redactChartAnalyzerLog(e?.message || '').slice(0, 240),
         });
       }
-      let errorMessage = 'Failed to analyze chart';
-      
-      if (e.message && e.message.includes('429')) {
-        errorMessage = 'Chart Analyzer is currently experiencing high demand. Please try again in 1 minute.';
-      } else if (e.status === 429) {
-        errorMessage = 'Chart Analyzer is currently experiencing high demand. Please try again in 1 minute.';
-      } else if (e.message) {
-        errorMessage = e.message;
-      }
-
-      res.status(500).json({ error: errorMessage });
+      res.status(500).json({ error: 'Chart analysis is temporarily unavailable. Please try again.' });
     }
   });
 
