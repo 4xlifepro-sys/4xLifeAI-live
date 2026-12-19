@@ -11,6 +11,7 @@ import {
 } from "./server/signal-builder.js";
 import { predictNewsFromCalendar } from "./server/news-prediction.js";
 import { analyzeChartWithGemini } from "./server/gemini-chart-analyzer.js";
+import { applyChartAnalyzerStrategy } from "./server/chart-analyzer-strategy.js";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
@@ -25,6 +26,12 @@ import { GoogleGenAI } from "@google/genai";
 
 const adminAlertCooldown = new Map<string, number>();
 let notificationsTableAvailable = true;
+
+function redactChartAnalyzerLog(value: unknown): string {
+  return String(value || '')
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_API_KEY]')
+    .replace(/\b(?:sk|sb_secret|ghp|gho|github_pat)_[A-Za-z0-9_-]{12,}\b/gi, '[REDACTED_TOKEN]');
+}
 
 // ---- Forex Factory economic calendar (free public feed, no API key) ----
 type FFEvent = {
@@ -1925,6 +1932,7 @@ async function startServer() {
 
   // AI Chart Analyzer Endpoint
   app.post("/api/chart-analyzer", async (req, res) => {
+    let rawGeminiOutput = '';
     try {
       const { imageBase64, chartType, imageBase64_2, timezone, timeframeImageBase64, timeframeImageBase64_2 } = req.body;
       
@@ -1959,23 +1967,22 @@ IMAGE #2 (second image) = a second chart for the same instrument.
 Read each timeframe from the visible label in the top-left chart header. For TradingView headers, “Euro / U.S. Dollar · 15 · Pepperstone” means 15M and “Euro / U.S. Dollar · 5 · Pepperstone” means 5M. Put both detected intervals in timeframe in image order, such as "15M/5M". Do not assume IMAGE #1 or IMAGE #2 has a particular timeframe.
 ` : `SINGLE-CHART MODE — read the timeframe from the visible label in the top-left chart header. For example, “Euro / U.S. Dollar · 15 · Pepperstone” means 15M. Put the detected interval in timeframe. Do not infer or assume a timeframe.`}Analyze the trading chart screenshot(s) using professional price action methodology.
 
-IMPORTANT: Analyze every attached screenshot in full and use the visible chart evidence for market structure, trend, support/resistance, stop loss, and setup. For Entry, use the latest readable current-price marker from the screenshot with the lowest readable timeframe label; if timeframe labels are unreadable, use IMAGE #1. Do not substitute a live market quote for that screenshot price.
+IMPORTANT: Analyze every attached screenshot in full. For the current price, use only the right-axis last-price marker on the lowest-timeframe screenshot. Ignore crosshair OHLC headers, any right-axis tag marked with a “+” crosshair icon, broker BUY/SELL spread boxes, and broker names. If the right-axis last-price marker is not clearly readable, return screenshotMarketPrice="N/A" and trade="WAIT"; never substitute a candle header, round number, or external quote. Use only levels, swings, candle ranges, and structure visibly supported by the screenshots.
 
 Determine:
-1. Trend (Bullish/Bearish/Range)
-2. Market Structure (HH/HL/LH/LL or Neutral)
-3. Support & Resistance levels
-4. Momentum (Strong/Weak/Exhausted)
-5. Setup Quality (Breakout/Pullback/Rejection/Continuation)
-6. Trade Decision (BUY/SELL/WAIT)
-7. Entry Type (BUY STOP/SELL STOP/IMMEDIATE BUY/IMMEDIATE SELL)
-8. Entry Price (use the current-price marker from the screenshot with the lowest readable timeframe)
-8. Stop Loss (beyond nearest swing)
-9. TP1, TP2, TP3 at exactly 1R, 2R, and 3R, calculated only from Entry and Stop Loss
-10. Risk:Reward ratio
-11. Confidence Score (0-80%) — never return more than 80
-12. Reasoning (why this trade exists)
-13. Warnings (any risks to be aware of)
+1. Trend and market structure for each chart separately (higher highs/higher lows, lower highs/lower lows, or mixed)
+2. Visible swing highs and swing lows for each chart, each as exact numeric prices read from the price axis
+3. For each chart, the full high-minus-low ranges of its most recent 20 visible candles, oldest to newest; use only clearly readable candle bounds and return an empty array if they cannot be measured reliably
+4. Support and resistance are computed by the server from the returned swing levels; do not invent or round them
+5. Momentum (Strong/Weak/Exhausted)
+6. Setup Quality (Breakout/Pullback/Rejection/Continuation)
+7. Trade Decision (BUY/SELL/WAIT)
+8. Entry Price (right-axis last-price marker on the lowest-timeframe chart)
+9. Stop Loss suggestion just beyond the nearest visible swing, although the server will validate and recalculate it
+10. TP1, TP2, TP3 as exact visible swing prices beyond Entry, ordered in the trade direction; never use fixed R multiples. The server will validate them and compute real R:R
+11. Risk:Reward ratio (the server overwrites this using visible TP1 and the structural stop)
+12. Confidence Score (the server ignores Gemini's number and calculates its own, capped at 80)
+13. Reasoning and Warnings
 14. News Bias — use only upcoming high-impact red-folder events for today in the calendar above and only currencies that belong to the detected instrument. If there are no matching events, set newsHasEvent=false; never invent a news event.
 15. Timeframe Alignment (ONLY when two charts are attached; otherwise tfStatus = "SINGLE")
 
@@ -2002,45 +2009,54 @@ MULTI-CHART RULES (apply when two screenshots are attached):
 - When only one chart is attached: set tfStatus = "SINGLE", tfNote = "".
 
 CRITICAL RULES FOR SIGNAL GENERATION:
-- GENERATE ACTIONABLE SIGNALS: Return BUY/SELL when there is a clear trend, visible chart structure, and confluence of price action
-- Only return WAIT if: (1) setup is genuinely unclear, (2) momentum is exhausted/reversal imminent, (3) price is in a true ranging market
-- For strong trends with higher highs/lows: Return BUY if trend is bullish and structure is clear (breakout or pullback both valid)
-- For strong downtrends with lower lows: Return SELL if trend is bearish and structure is clear (breakout or pullback both valid)
-- Stop Loss must be beyond the nearest valid swing high/low
-- Never place SL inside market noise
-- ENTRY PRICE RULE: extract the latest visible market price from the current-price marker on the screenshot with the lowest readable timeframe. If timeframe labels are unreadable, use IMAGE #1. Return it as screenshotMarketPrice and use the same value for Entry. Never substitute an external/live quote or a support/resistance, pullback, or stop-order trigger price as Entry. A pending trigger belongs only in triggerPrice.
-- If the chart does not show a readable current price, set screenshotMarketPrice and entry to "N/A", trade to WAIT, and explain that the price is unreadable. Never infer or invent the current price.
-- ENTRY TYPE RULE: use BUY STOP or SELL STOP only to describe a separate pending trigger, and put that trigger in triggerPrice. Use IMMEDIATE BUY or IMMEDIATE SELL when the screenshot shows a completed directional close and price remains near the valid setup. The Entry field still remains the screenshotMarketPrice.
-- Avoid entries directly AT support/resistance; better entries are fresh breakouts or pullbacks to key levels
-- Never place SL inside market noise
-- Confidence is a setup-strength score, not a win-rate or profit probability. It must be an integer from 0 to 80; never return more than 80. Use: Strong clear setups = 70-80, Decent setups = 60-69, Ambiguous = 40-59, Unclear = 0-39.
+- Use real visible swing structure only. For BUY, the higher-timeframe screenshot must show higher highs AND higher lows, or a clearly labeled upward break of structure. A bounce within lower highs and lower lows is bearish, not bullish. For SELL, require lower highs AND lower lows, or a clearly labeled downward break of structure.
+- With two screenshots, the lower timeframe must agree with the higher-timeframe direction. Any disagreement means WAIT.
+- Do not produce a trade when setup structure is mixed, missing, or unsupported by clearly visible evidence.
+- Entry is the right-axis last-price tag on the lowest-timeframe screenshot. Ignore any crosshair value, tag with a “+” crosshair icon, OHLC header, broker BUY/SELL spread box, or rounded price estimate.
+- Targets must be exact visible swing levels beyond the entry. Return all available swing prices in the charts arrays. Never set TP1/TP2/TP3 to 1R/2R/3R or any calculated multiple.
+- Return each chart in the charts array in image order. Include its visible timeframe, direction/structure, exact visible swingHighs and swingLows, and its most recent visible candle high-low ranges. Do not copy levels or ranges between charts. If evidence is unclear, leave the corresponding array empty.
+- support and resistance are selected by the server from those swings; do not choose round-number or synthetic levels.
+- Server rules validate a structural stop, room to the next visible level, real TP1 R:R >= 1.5, stop distance (0.5x to 4x average entry-candle range), spikes (>3x average range among the last 3 entry candles), and timeframe agreement. Any failed check becomes WAIT.
+- Never place SL inside market noise; the server calculates the final stop just beyond the nearest visible swing with a small buffer.
+- Confidence is calculated by the server from structure alignment, level room, real TP1 R:R, stop quality, and spike checks. Never use Gemini's confidence as the final score; WAIT must receive a low server score.
+- Entry type remains IMMEDIATE BUY/SELL only for a completed visible confirmation; otherwise the server will mark the setup as planned/pending.
 
 Return the analysis in this exact JSON format:
 {
   "instrument": "detected pair",
-  "timeframe": "detected TF",
+  "timeframe": "detected TFs in image order separated by /",
   "trend": "Bullish/Bearish/Range",
-  "marketStructure": "description",
-  "support": "price level",
-  "resistance": "price level",
+  "marketStructure": "short description",
+  "charts": [
+    {
+      "timeframe": "visible label from this image",
+      "trend": "Bullish/Bearish/Range",
+      "marketStructure": "HH + HL, LL + LH, explicit BOS UP/DOWN, or Mixed / Unclear",
+      "swingHighs": [1.0742, 1.0751],
+      "swingLows": [1.0728, 1.0719],
+      "recentCandleRanges": [0.0002, 0.0003]
+    }
+  ],
+  "support": "leave empty; server selects a visible swing low",
+  "resistance": "leave empty; server selects a visible swing high",
   "trade": "BUY/SELL/WAIT",
   "entryType": "BUY STOP/SELL STOP/IMMEDIATE BUY/IMMEDIATE SELL/WAITING",
   "triggerPrice": "price or empty",
-  "screenshotMarketPrice": "visible screenshot price for reference or N/A",
+  "screenshotMarketPrice": "exact right-axis last-price tag or N/A",
   "entry": "same as screenshotMarketPrice",
-  "stopLoss": "price",
-  "tp1": "price",
-  "tp2": "price",
-  "tp3": "price",
-  "riskReward": "ratio",
-  "confidence": number,
+  "stopLoss": "visible swing price or empty",
+  "tp1": "exact visible swing price or empty",
+  "tp2": "exact next visible swing price or empty",
+  "tp3": "exact third visible swing price or empty",
+  "riskReward": "leave empty; server calculates real TP1 R:R",
+  "confidence": 0,
   "reasoning": "explanation",
   "warnings": "risks",
   "newsHasEvent": true/false,
-      "newsEvent": "short event label with day and time, or empty string",
+  "newsEvent": "short event label with day and time, or empty string",
   "newsTime": "ISO timestamp for the event in UTC, or empty string",
   "newsPrediction": "BUY/SELL/NEUTRAL",
-  "newsProbability": number,
+  "newsProbability": 0,
   "newsReason": "one short scenario sentence, or empty string",
   "newsBigMove": true/false,
   "tfStatus": "ALIGNED/CONFLICT/SINGLE",
@@ -2066,6 +2082,7 @@ Return the analysis in this exact JSON format:
       });
       
       const analysisText = response.text;
+      rawGeminiOutput = String(analysisText || '');
       let analysis;
       
       try {
@@ -2168,16 +2185,10 @@ Return the analysis in this exact JSON format:
             ? `The ${visibleTimeframes.image1} and ${visibleTimeframes.image2} screenshots show conflicting directional structure.`
             : '';
 
-        // Dual-timeframe safety: a conflict always blocks entry, whatever the analysis returns
-        analysis.confidence = Math.min(80, Math.max(0, Number(analysis.confidence) || 0));
-        if (analysis.tfStatus === 'CONFLICT') {
-          if (String(analysis.trade || '').toUpperCase() !== 'WAIT') analysis.trade = 'WAIT';
-          analysis.warnings = `The two timeframes disagree — entry blocked. ${analysis.warnings || ''}`;
-        }
-        if (analysis.confidence < 65 && String(analysis.trade || '').toUpperCase() !== 'WAIT') {
-          analysis.trade = 'WAIT';
-          analysis.warnings = `Confidence below 65 — setup is too weak to publish. ${analysis.warnings || ''}`;
-        }
+        analysis = applyChartAnalyzerStrategy(
+          analysis,
+          base64Data2 ? [verifiedImage1, verifiedImage2] : [verifiedImage1],
+        );
         const trade = String(analysis.trade || '').toUpperCase();
         const entryType = String(analysis.entryType || '').toUpperCase();
         analysis.entryType = trade === 'BUY'
@@ -2204,8 +2215,20 @@ Return the analysis in this exact JSON format:
       }
 
 
+      if (String(analysis.trade || '').toUpperCase() === 'WAIT') {
+        console.warn(`[chart-analyzer] WAIT raw Gemini JSON: ${redactChartAnalyzerLog(rawGeminiOutput)}`);
+      }
       res.json({ success: true, analysis });
     } catch (e: any) {
+      if (rawGeminiOutput) {
+        console.error(`[chart-analyzer] failed run raw Gemini JSON: ${redactChartAnalyzerLog(rawGeminiOutput)}`);
+      } else {
+        console.error('[chart-analyzer] failed before Gemini JSON', {
+          name: redactChartAnalyzerLog(e?.name || 'Error'),
+          status: Number.isFinite(Number(e?.status)) ? Number(e.status) : null,
+          message: redactChartAnalyzerLog(e?.message || '').slice(0, 240),
+        });
+      }
       let errorMessage = 'Failed to analyze chart';
       
       if (e.message && e.message.includes('429')) {
