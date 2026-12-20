@@ -10,7 +10,7 @@ import {
   generateReason,
 } from "./server/signal-builder.js";
 import { predictNewsFromCalendar } from "./server/news-prediction.js";
-import { applyChartAnalyzerEngine, normalizeChartTimeframe } from "./server/chart-analyzer-engine.js";
+import { applyChartAnalyzerEngine, getChartAnalyzerWaitRule, normalizeChartTimeframe } from "./server/chart-analyzer-engine.js";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
@@ -41,6 +41,7 @@ let notificationsTableAvailable = true;
 
 function redactChartAnalyzerLog(value: unknown): string {
   return String(value || '')
+    .replace(/("?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|authorization)"?\s*:\s*")[^"]*(")/gi, '$1[REDACTED]$2')
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_API_KEY]')
     .replace(/\b(?:sk|sb_secret|ghp|gho|github_pat)_[A-Za-z0-9_-]{12,}\b/gi, '[REDACTED_TOKEN]');
 }
@@ -2044,7 +2045,7 @@ async function startServer() {
       const tz = typeof timezone === 'string' && timezone ? timezone : undefined;
       const calendarBlock = buildCalendarPromptBlock(calendarEvents, tz);
       
-      const chartAnalyzerPrompt = `You are 4xLifeAI Chart Analyzer. Analyze screenshots and return only evidence visibly supported by the charts.
+      const chartAnalyzerPrompt = `You are the screenshot chart READER for 4xLifeAI. Read visible evidence and return it in the existing analysis JSON shape. You do not make the final trading decision; the server-side strategy judge is authoritative.
 
 HIGH-IMPACT ECONOMIC CALENDAR (red-folder events only, ${tz ? "times in the USER'S LOCAL time" : 'times in GMT/UTC'}):
 ${calendarBlock}
@@ -2053,7 +2054,7 @@ ${base64Data2 ? `TWO-CHART MODE — TWO screenshots are attached:
 IMAGE #1 (first image) = the primary chart.
 IMAGE #2 (second image) = a second chart for the same instrument.
 Read each timeframe from the visible label in the top-left chart header. For TradingView headers, “Euro / U.S. Dollar · 15 · Pepperstone” means 15M and “Euro / U.S. Dollar · 5 · Pepperstone” means 5M. Put both detected intervals in timeframe in image order, such as "15M/5M". Do not assume IMAGE #1 or IMAGE #2 has a particular timeframe.
-` : `SINGLE-CHART MODE — read the timeframe from the visible label in the top-left chart header. For example, “Euro / U.S. Dollar · 15 · Pepperstone” means 15M. Put the detected interval in timeframe. Do not infer or assume a timeframe.`}Analyze the trading chart screenshot(s) using visible price action and structure evidence. Return observations only; the server independently selects and validates setup families.
+` : `SINGLE-CHART MODE — read the timeframe from the visible label in the top-left chart header. For example, “Euro / U.S. Dollar · 15 · Pepperstone” means 15M. Put the detected interval in timeframe. Do not infer or assume a timeframe.`}Analyze each attached screenshot in full and report only evidence visible in the images. Do not decide whether the user should trade; the server independently evaluates setup families and validates every output level.
 
 IMPORTANT: Analyze every attached screenshot in full. For the current price, use only the right-axis last-price marker on the lowest-timeframe screenshot. Ignore crosshair OHLC headers, any right-axis tag marked with a “+” crosshair icon, broker BUY/SELL spread boxes, and broker names. If the right-axis last-price marker is not clearly readable, return screenshotMarketPrice="N/A" and trade="WAIT"; never substitute a candle header, round number, or external quote. Use only levels, swings, candle ranges, and structure visibly supported by the screenshots.
 
@@ -2061,11 +2062,10 @@ Determine:
 1. Trend and market structure for each chart separately (higher highs/higher lows, lower highs/lower lows, or mixed)
 2. For each chart, visiblePriceRange from the lowest and highest readable price-axis labels, and visible swingHighs/swingLows in chronological order with exact axis prices. Never round or estimate a level.
 3. For each chart, the last 20 measurable candle ranges, oldest first, and last 6 readable candles as exact {open, high, low, close} values. If any values are unclear, return no OHLC objects.
-4. Momentum and setup quality as descriptive observations only
+4. Momentum and setup-context observations as descriptive evidence only
 5. The right-axis last-price marker from the lowest-timeframe chart, never a crosshair, candle header, spread box, or rounded estimate
-6. Entry, stop, and target suggestions only when exact visible levels support them
-7. Reasoning and warnings grounded in the screenshots
-8. Calendar context only from the provided calendar block; do not invent news
+6. Any readable chart notes or cautions; do not suggest entries, stops, targets, or trade direction
+7. Calendar context only from the provided calendar block; do not invent news
 
 NEWS BIAS RULES (use ONLY the calendar events above whose currency matches the detected pair):
 - First detect the instrument's currencies (e.g. EURUSD → EUR + USD; XAUUSD/Gold → USD only).
@@ -2093,9 +2093,11 @@ MULTI-CHART EVIDENCE RULES (apply when two screenshots are attached):
 - The server calculates setup strength from its validation evidence and caps it at 80. Never treat Gemini's confidence as a score or claim accuracy.
 - The server never fabricates a market price, stop, target, swing, candle, or timeframe. Leave unreadable fields empty or mark the price N/A.
 
-The server logs the raw Gemini JSON response for every successful analysis, including WAIT; logs must contain no screenshot data or secrets.
+The server logs the redacted raw Gemini JSON for successful analyses and failed runs; logs must never contain screenshot data or secrets.
 
-Return the analysis in this exact JSON format:
+
+The fields trade, entryType, entry, stopLoss, tp1, tp2, tp3, riskReward, confidence, tfStatus, and tfNote are retained for API compatibility. Treat them as non-authoritative placeholders; the server overwrites decision, prices, timeframe alignment, status, and setup strength after reading the visible evidence. The news fields remain populated only from the supplied economic calendar block.
+
 {
   "instrument": "detected pair",
   "timeframe": "detected TFs in image order separated by /",
@@ -2250,6 +2252,15 @@ Return the analysis in this exact JSON format:
         analysis.tfStatus = 'SINGLE';
         analysis.tfNote = '';
         analysis = applyChartAnalyzerEngine(analysis, resolvedTimeframes);
+      }
+
+      if (analysis.trade === 'WAIT') {
+        const waitDiagnostics = {
+          rule: getChartAnalyzerWaitRule(analysis),
+          reason: redactChartAnalyzerLog(analysis.waitReason || analysis.reasoning || '').slice(0, 500),
+          setupDiagnostics: analysis.strategyDiagnostics || null,
+        };
+        console.warn(`[chart-analyzer] WAIT rule: ${redactChartAnalyzerLog(JSON.stringify(waitDiagnostics))}`);
       }
 
       const direction = String(analysis.trade || '').toUpperCase();

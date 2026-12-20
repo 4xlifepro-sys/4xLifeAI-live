@@ -116,6 +116,32 @@ function candidateRank(candidate: ScreenshotSetupCandidate, context: Direction |
   return rank[candidate.type] + (candidate.direction === context ? 2 : 0);
 }
 
+function waitRuleForReason(reason: string, timeframeConflict: boolean): string {
+  if (timeframeConflict) return 'TIMEFRAME_CONFLICT';
+  if (/same timeframe/i.test(reason)) return 'SAME_TIMEFRAME';
+  if (/timeframe label.*could not be read/i.test(reason)) return 'TIMEFRAME_UNREADABLE';
+  if (/visible timeframe label or corresponding chart details/i.test(reason)) return 'CHART_EVIDENCE_MISSING';
+  if (/entry-chart candle ranges are not readable/i.test(reason)) return 'CANDLE_RANGE_MISSING';
+  if (/spike|3x|volatility/i.test(reason)) return 'VOLATILITY_SPIKE';
+  if (/stop distance|structural stop distance/i.test(reason)) return 'STOP_DISTANCE_INVALID';
+  if (/no visible swing target|no .*target/i.test(reason)) return 'VISIBLE_TARGET_MISSING';
+  if (/reward.to.risk|below 1r/i.test(reason)) return 'RISK_REWARD_TOO_LOW';
+  if (/no visible swing supports|no structural stop/i.test(reason)) return 'STRUCTURAL_STOP_MISSING';
+  if (/right-axis price is unreadable/i.test(reason)) return 'PRICE_UNREADABLE';
+  if (/price bounds|price is unreadable/i.test(reason)) return 'PRICE_OR_BOUNDS_UNREADABLE';
+  if (/validated ohlc|entry candles are not readable/i.test(reason)) return 'CANDLE_EVIDENCE_MISSING';
+  if (/do not confirm|not confirmed|no .*confirmed|not show .*evidence/i.test(reason)) return 'SETUP_NOT_CONFIRMED';
+  return 'NO_VALID_SETUP';
+}
+
+export function getChartAnalyzerWaitRule(result: ChartAnalyzerResult): string {
+  if (String(result.trade || '').toUpperCase() !== 'WAIT') return 'NONE';
+  const reason = String(result.waitReason || result.reasoning || '');
+  const timeframeConflict = String(result.tfStatus || '').toUpperCase() === 'CONFLICT'
+    || /timeframes? (?:disagree|conflict)|structures? disagree/i.test(reason);
+  return waitRuleForReason(reason, timeframeConflict);
+}
+
 function setWait(result: ChartAnalyzerResult, reason: string, score = 10): ChartAnalyzerResult {
   const plainReason = String(reason || 'The screenshots do not show a verifiable setup yet.')
     .replace(/\bnull\b/gi, 'unavailable')

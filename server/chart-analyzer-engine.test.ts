@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyChartAnalyzerEngine, normalizeChartTimeframe } from './chart-analyzer-engine.js';
+import { applyChartAnalyzerEngine, getChartAnalyzerWaitRule, normalizeChartTimeframe } from './chart-analyzer-engine.js';
 import type { ScreenshotCandle, SetupChartEvidence } from './chart-analyzer-setups.js';
 
 const balancedCandles: ScreenshotCandle[] = Array.from({ length: 6 }, () => ({ open: 100, high: 100.25, low: 99.75, close: 100 }));
@@ -69,10 +69,18 @@ test('fails closed when two uploaded screenshots lack matching chart evidence', 
   assert.match(result.waitReason, /timeframe|chart details/i);
 });
 
+test('assigns a specific WAIT rule when higher and entry structures conflict', () => {
+  const result = applyChartAnalyzerEngine(analysis([chart('1H', 'SELL'), chart('15M', 'BUY')]), ['1H', '15M']);
+  assert.equal(result.trade, 'WAIT');
+  assert.equal(result.tfStatus, 'CONFLICT');
+  assert.equal(getChartAnalyzerWaitRule(result), 'TIMEFRAME_CONFLICT');
+});
+
 test('fails closed with a specific data reason when the right-axis price is unreadable', () => {
   const result = applyChartAnalyzerEngine(analysis([chart('1H')], 'N/A'), ['1H']);
   assert.equal(result.trade, 'WAIT');
   assert.equal(result.confidence, 0);
+  assert.equal(getChartAnalyzerWaitRule(result), 'PRICE_UNREADABLE');
   assert.match(result.waitReason, /right-axis price is unreadable/i);
   assert.equal(result.support, 'N/A');
 });
@@ -86,6 +94,7 @@ test('WAIT keeps server-selected visible levels and gives an exact no-setup reas
   assert.equal(result.support, '99.00000');
   assert.equal(result.resistance, '101.00000');
   assert.match(result.waitReason, /setup|swing|visible/i);
+  assert.equal(getChartAnalyzerWaitRule(result), 'SETUP_NOT_CONFIRMED');
 });
 
 test('a validated rejection can be evaluated independently when timeframes conflict', () => {
@@ -114,6 +123,7 @@ test('rejects a recent extreme candle spike', () => {
   const result = applyChartAnalyzerEngine(analysis([entry]), ['15M']);
   assert.equal(result.trade, 'WAIT');
   assert.match(result.waitReason, /3x|spike|volatility/i);
+  assert.equal(getChartAnalyzerWaitRule(result), 'VOLATILITY_SPIKE');
 });
 
 test('rejects stops outside the validated average-range band', () => {
@@ -122,6 +132,7 @@ test('rejects stops outside the validated average-range band', () => {
   const tightResult = applyChartAnalyzerEngine(analysis([tooTight]), ['15M']);
   assert.equal(tightResult.trade, 'WAIT');
   assert.match(tightResult.waitReason, /stop distance/i);
+  assert.equal(getChartAnalyzerWaitRule(tightResult), 'STOP_DISTANCE_INVALID');
 
   const tooWide = chart('15M', 'SELL');
   tooWide.swingHighs = [104, 103];
@@ -175,6 +186,7 @@ test('reproduces the production Jul 26 XAUUSD screenshot pair', () => {
   assert.doesNotMatch(result.waitReason, /recent entry candles are not readable/i);
   assert.equal(result.support, '3928.00');
   assert.equal(result.resistance, '3995.00');
+  assert.equal(getChartAnalyzerWaitRule(result), 'SETUP_NOT_CONFIRMED');
 });
 
 test('formats Gold to two decimals and JPY to three decimals', () => {
@@ -187,6 +199,30 @@ test('formats Gold to two decimals and JPY to three decimals', () => {
   jpy.instrument = 'USDJPY';
   const jpyResult = applyChartAnalyzerEngine(jpy, ['15M']);
   assert.equal(jpyResult.entry, '150.123');
+});
+
+test('preserves news fields and existing API fields while adding the WAIT rule', () => {
+  const input = analysis([chart('15M')]);
+  Object.assign(input, {
+    newsStatus: 'HIGH_IMPACT',
+    newsHasEvent: true,
+    newsEvent: 'CPI',
+    newsTime: '2026-12-20T12:30:00.000Z',
+    newsPrediction: 'NEUTRAL',
+    newsReason: 'Calendar event is upcoming.',
+    newsBigMove: true,
+  });
+  const result = applyChartAnalyzerEngine(input, ['15M']);
+  assert.equal(result.trade, 'BUY');
+  assert.equal(result.newsStatus, 'HIGH_IMPACT');
+  assert.equal(result.newsEvent, 'CPI');
+  assert.equal(result.newsTime, '2026-12-20T12:30:00.000Z');
+  assert.equal(result.newsBigMove, true);
+  assert.equal(getChartAnalyzerWaitRule(result), 'NONE');
+  assert.equal(Object.hasOwn(result, 'waitRule'), false);
+  for (const key of ['instrument', 'timeframe', 'trade', 'entryType', 'entry', 'stopLoss', 'tp1', 'tp2', 'tp3', 'riskReward', 'confidence', 'reasoning', 'warnings']) {
+    assert.ok(Object.hasOwn(result, key), `existing API field ${key} remains present`);
+  }
 });
 
 test('does not leak Gemini confidence into a genuine WAIT result', () => {
