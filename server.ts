@@ -10,8 +10,7 @@ import {
   generateReason,
 } from "./server/signal-builder.js";
 import { predictNewsFromCalendar } from "./server/news-prediction.js";
-import { analyzeChartWithGemini } from "./server/gemini-chart-analyzer.js";
-import { applyChartAnalyzerStrategy, normalizeChartTimeframe } from "./server/chart-analyzer-strategy.js";
+import { applyChartAnalyzerEngine, normalizeChartTimeframe } from "./server/chart-analyzer-engine.js";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
@@ -33,7 +32,6 @@ import {
   nextUtcMidnightIso,
   parseChartImage,
   utcDateKey,
-  type ChartImage,
 } from './server/chart-analyzer-security.js';
 import { randomUUID } from 'crypto';
 import { GoogleGenAI } from '@google/genai';
@@ -59,52 +57,6 @@ type FFEvent = {
   actual?: string;
 };
 
-function normalizeVisibleTimeframe(value: unknown): string | null {
-  return normalizeChartTimeframe(value);
-}
-
-function normalizeAnalysisTimeframes(value: unknown): { image1: string | null; image2: string | null } {
-  const [first = '', second = ''] = String(value || '').split(/\s*(?:\/|,|;|\band\b|&)\s*/i);
-  return {
-    image1: normalizeVisibleTimeframe(first),
-    image2: normalizeVisibleTimeframe(second),
-  };
-}
-
-function sanitizeUnverifiedTimeframes(value: unknown, verifiedTimeframes: Set<string>): string {
-  const pattern = /\b(?:(\d{1,2})\s*-?\s*(?:M|MIN(?:UTE)?S?|H|HR|HRS|HOUR|HOURS|D|DAY|DAYS|W|WK|WEEK|WEEKS|MO|MONTH|MONTHS)|([MHDW])\s*(\d{1,2}))\b/gi;
-  const sentences = String(value || '').split(/(?<=[.!?])\s+/);
-  return sentences.filter((sentence) => {
-    const mentionsRelativeTimeframe = /\b(?:higher|lower|larger|smaller)\s+time ?frames?\b|\b(?:HTF|LTF)\b/i.test(sentence);
-    if (mentionsRelativeTimeframe && verifiedTimeframes.size < 2) return false;
-    return Array.from(sentence.matchAll(pattern)).every((match) => {
-      const timeframe = normalizeVisibleTimeframe(match[0]);
-      return timeframe !== null && verifiedTimeframes.has(timeframe);
-    });
-  }).join(' ').replace(/\s+/g, ' ').replace(/\s+([,.!?;:])/g, '$1').trim();
-}
-
-async function readVisibleTimeframes(ai: any, image1: ChartImage, image2: ChartImage | null): Promise<{ image1: string | null; image2: string | null }> {
-  const parts: any[] = [
-    { text: `Read ONLY the timeframe selector/label visibly printed in the upper-left chart header of each attached screenshot. The crop is a magnified upper-left header region, not a full chart. In TradingView headers, the interval appears between the instrument name and broker, for example “Euro / U.S. Dollar · 15 · Pepperstone” means 15M and “Euro / U.S. Dollar · 5 · Pepperstone” means 5M. Treat a bare 1, 5, 15, or 30 directly after the instrument name as minutes, not hours. Copy each image's visible interval exactly and normalize aliases such as H1/1H, M15/15/15M, 60/1H, H4/4H, D/1D, and similar labels to canonical forms like 1M, 5M, 15M, 1H, 4H, 1D. Read only the printed label; do not infer from candle spacing, price values, dates, or the other image. Return JSON only: {"image1":"<recognized timeframe or UNREADABLE>","image2":"<recognized timeframe or UNREADABLE>"}. Image 1 is the first attached crop; image 2 is the second. If the second image is absent, set image2 to UNREADABLE. Do not return a timeframe not visibly shown.` },
-    { inlineData: { mimeType: image1.mimeType, data: image1.data } },
-  ];
-  if (image2) parts.push({ inlineData: { mimeType: image2.mimeType, data: image2.data } });
-  try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-pro',
-      contents: [{ role: 'user', parts }],
-      config: { temperature: 0, responseMimeType: 'application/json' },
-    });
-    const result = JSON.parse(response.text || '{}');
-    return {
-      image1: normalizeVisibleTimeframe(result.image1),
-      image2: image2 ? normalizeVisibleTimeframe(result.image2) : null,
-    };
-  } catch {
-    return { image1: null, image2: null };
-  }
-}
 
 function parseForexFactoryEventUtc(event: FFEvent): string | null {
   const rawTimestamp = String(event.date || '').trim();
@@ -1327,40 +1279,29 @@ async function startServer() {
     const tp3 = num(analysis.tp3);
     const confidence = Math.min(80, Math.max(0, Number(analysis.confidence) || 0));
 
-    if (entry === null || sl === null || tp1 === null || (!isLimitPlan && (tp2 === null || tp3 === null))) {
+    if (entry === null || sl === null || tp1 === null) {
       return { ok: false, error: 'Missing required price levels' };
     }
-    if (isLimitPlan) {
-      const validated = applyChartAnalyzerStrategy(
-        analysis,
-        String(analysis.timeframe || '').split('/'),
-      );
-      const matchesValidatedLevel = (candidate: unknown, actual: unknown) => {
-        const candidatePrice = num(candidate);
-        const actualPrice = num(actual);
-        return candidatePrice !== null && actualPrice !== null && Math.abs(candidatePrice - actualPrice) <= 1e-8;
-      };
-      if (!validated.limitPlanValidated
-        || !matchesValidatedLevel(entry, validated.entry)
-        || !matchesValidatedLevel(sl, validated.stopLoss)
-        || !matchesValidatedLevel(tp1, validated.tp1)
-        || (tp2 !== null && !matchesValidatedLevel(tp2, validated.tp2))
-        || analysis.limitExpiryCandles !== validated.limitExpiryCandles
-        || analysis.limitExpiryTimeframe !== validated.limitExpiryTimeframe) {
-        return { ok: false, error: 'Limit plan failed server validation' };
-      }
-      const marketPrice = num(analysis.screenshotMarketPrice);
-      const risk = Math.abs(entry - sl);
-      const rewardRisk = risk > 0 ? Math.abs(tp1 - entry) / risk : 0;
-      const orderedLevels = direction === 'BUY'
-        ? sl < entry && entry < tp1 && marketPrice !== null && entry < marketPrice
-        : tp1 < entry && entry < sl && marketPrice !== null && entry > marketPrice;
-      if (!orderedLevels || rewardRisk < 1.5 || analysis.limitExpiryCandles !== 8 || !analysis.limitExpiryTimeframe) {
-        return { ok: false, error: 'Limit plan failed server validation' };
-      }
-      if (confidence < 35) return { ok: false, error: 'Limit plan confidence is below the publishable minimum' };
-    } else if (confidence < 65) {
-      return { ok: false, error: 'Confidence below 65: setup must remain WAITING' };
+    const validated = applyChartAnalyzerEngine(
+      analysis,
+      String(analysis.timeframe || '').split('/'),
+    );
+    const sameValidatedPrice = (candidate: unknown, actual: unknown) => {
+      const candidatePrice = num(candidate);
+      const actualPrice = num(actual);
+      return candidatePrice !== null && actualPrice !== null && Math.abs(candidatePrice - actualPrice) <= 1e-8;
+    };
+    if (validated.trade !== direction
+      || !sameValidatedPrice(entry, validated.entry)
+      || !sameValidatedPrice(sl, validated.stopLoss)
+      || !sameValidatedPrice(tp1, validated.tp1)
+      || (tp2 !== null && !sameValidatedPrice(tp2, validated.tp2))
+      || (tp3 !== null && !sameValidatedPrice(tp3, validated.tp3))
+      || (isLimitPlan && !validated.limitPlanValidated)) {
+      return { ok: false, error: 'Signal does not match server-validated screenshot levels' };
+    }
+    if (isLimitPlan && (analysis.limitExpiryCandles !== 8 || !analysis.limitExpiryTimeframe)) {
+      return { ok: false, error: 'Limit plan failed server validation' };
     }
 
     const isLong = direction === 'BUY';
@@ -2085,7 +2026,7 @@ async function startServer() {
   }, chartAnalyzerDailyLimit, async (req, res) => {
     let rawGeminiOutput = '';
     try {
-      const { imageBase64, chartType, imageBase64_2, timezone, timeframeImageBase64, timeframeImageBase64_2 } = req.body;
+      const { imageBase64, chartType, imageBase64_2, timezone } = req.body;
       
       if (!imageBase64) {
         return res.status(400).json({ error: "No image provided" });
@@ -2098,16 +2039,12 @@ async function startServer() {
       }
       const base64Data = image1.data;
       const base64Data2 = image2?.data || '';
-      const timeframeImage1 = (timeframeImageBase64 && parseChartImage(timeframeImageBase64)) || image1;
-      const timeframeImage2 = (timeframeImageBase64_2 && parseChartImage(timeframeImageBase64_2)) || image2;
-      const visibleTimeframes = await readVisibleTimeframes(ai, timeframeImage1, timeframeImage2);
-
       // Fetch the free Forex Factory high-impact calendar for the news bias
       const calendarEvents = await getEconomicCalendar();
       const tz = typeof timezone === 'string' && timezone ? timezone : undefined;
       const calendarBlock = buildCalendarPromptBlock(calendarEvents, tz);
       
-      const chartAnalyzerPrompt = `You are 4xLifeAI Chart Analyzer, an expert institutional price action analyst specialized in generating actionable trading signals.
+      const chartAnalyzerPrompt = `You are 4xLifeAI Chart Analyzer. Analyze screenshots and return only evidence visibly supported by the charts.
 
 HIGH-IMPACT ECONOMIC CALENDAR (red-folder events only, ${tz ? "times in the USER'S LOCAL time" : 'times in GMT/UTC'}):
 ${calendarBlock}
@@ -2116,26 +2053,19 @@ ${base64Data2 ? `TWO-CHART MODE — TWO screenshots are attached:
 IMAGE #1 (first image) = the primary chart.
 IMAGE #2 (second image) = a second chart for the same instrument.
 Read each timeframe from the visible label in the top-left chart header. For TradingView headers, “Euro / U.S. Dollar · 15 · Pepperstone” means 15M and “Euro / U.S. Dollar · 5 · Pepperstone” means 5M. Put both detected intervals in timeframe in image order, such as "15M/5M". Do not assume IMAGE #1 or IMAGE #2 has a particular timeframe.
-` : `SINGLE-CHART MODE — read the timeframe from the visible label in the top-left chart header. For example, “Euro / U.S. Dollar · 15 · Pepperstone” means 15M. Put the detected interval in timeframe. Do not infer or assume a timeframe.`}Analyze the trading chart screenshot(s) using professional price action methodology.
+` : `SINGLE-CHART MODE — read the timeframe from the visible label in the top-left chart header. For example, “Euro / U.S. Dollar · 15 · Pepperstone” means 15M. Put the detected interval in timeframe. Do not infer or assume a timeframe.`}Analyze the trading chart screenshot(s) using visible price action and structure evidence. Return observations only; the server independently selects and validates setup families.
 
 IMPORTANT: Analyze every attached screenshot in full. For the current price, use only the right-axis last-price marker on the lowest-timeframe screenshot. Ignore crosshair OHLC headers, any right-axis tag marked with a “+” crosshair icon, broker BUY/SELL spread boxes, and broker names. If the right-axis last-price marker is not clearly readable, return screenshotMarketPrice="N/A" and trade="WAIT"; never substitute a candle header, round number, or external quote. Use only levels, swings, candle ranges, and structure visibly supported by the screenshots.
 
 Determine:
 1. Trend and market structure for each chart separately (higher highs/higher lows, lower highs/lower lows, or mixed)
-2. The chart's visiblePriceRange as the lowest and highest visible price-axis labels; return null if either is unreadable. Return every clearly visible swingHigh and swingLow in chronological order, oldest first, with exact prices read from the price axis. Never round, estimate, or invent a swing price; omit a level if its exact axis price cannot be read.
-3. For each chart, the full high-minus-low ranges of its most recent 20 visible candles, oldest to newest; use only clearly readable candle bounds and return an empty array if they cannot be measured reliably
-4. Support and resistance are computed by the server from the returned swing levels; do not invent or round them
-5. Momentum (Strong/Weak/Exhausted)
-6. Setup Quality (Breakout/Pullback/Rejection/Continuation)
-7. Trade Decision (BUY/SELL/WAIT)
-8. Entry Price (right-axis last-price marker on the lowest-timeframe chart)
-9. Stop Loss suggestion just beyond the nearest visible swing, although the server will validate and recalculate it
-10. TP1, TP2, TP3 as exact visible swing prices beyond Entry, ordered in the trade direction; never use fixed R multiples. The server will validate them and compute real R:R
-11. Risk:Reward ratio (the server overwrites this using visible TP1 and the structural stop)
-12. Confidence Score (the server ignores Gemini's number and calculates its own, capped at 80)
-13. Reasoning and Warnings
-14. News Bias — use only upcoming high-impact red-folder events for today in the calendar above and only currencies that belong to the detected instrument. If there are no matching events, set newsHasEvent=false; never invent a news event.
-15. Timeframe Alignment (ONLY when two charts are attached; otherwise tfStatus = "SINGLE")
+2. For each chart, visiblePriceRange from the lowest and highest readable price-axis labels, and visible swingHighs/swingLows in chronological order with exact axis prices. Never round or estimate a level.
+3. For each chart, the last 20 measurable candle ranges, oldest first, and last 6 readable candles as exact {open, high, low, close} values. If any values are unclear, return no OHLC objects.
+4. Momentum and setup quality as descriptive observations only
+5. The right-axis last-price marker from the lowest-timeframe chart, never a crosshair, candle header, spread box, or rounded estimate
+6. Entry, stop, and target suggestions only when exact visible levels support them
+7. Reasoning and warnings grounded in the screenshots
+8. Calendar context only from the provided calendar block; do not invent news
 
 NEWS BIAS RULES (use ONLY the calendar events above whose currency matches the detected pair):
 - First detect the instrument's currencies (e.g. EURUSD → EUR + USD; XAUUSD/Gold → USD only).
@@ -2150,28 +2080,18 @@ NEWS BIAS RULES (use ONLY the calendar events above whose currency matches the d
 - newsEvent: short label like "NFP · Fri 3:30pm" (event name + day + time EXACTLY as shown in the calendar above).
 - newsTime: copy the matching event's normalized UTC timestamp from the calendar data exactly. Never calculate it from the display label, user's timezone, or current time.
 
-MULTI-CHART RULES (apply when two screenshots are attached):
-- The server first reads the timeframe labels with a focused header OCR pass. If that pass cannot read a label, use the timeframe value you returned from the full chart analysis. You MUST copy each visible chart interval into timeframe in image order; never leave it empty or write "Unclear" when the label is readable.
-- Describe chart 1 and chart 2 only; never refer to an unseen or assumed timeframe.
-- Read the directional bias of each chart (bullish / bearish / range).
-- tfStatus = "ALIGNED" if both charts lean the same direction; "CONFLICT" if they disagree (one bullish vs the other bearish, or one strongly trending vs the other reversing).
-- If tfStatus = "CONFLICT": trade MUST be "WAIT", and warnings must state that the two charts disagree.
-- Do not add a timeframe-alignment confidence bonus; the server applies it only after both visible labels are verified.
-- When only one chart is attached: set tfStatus = "SINGLE", tfNote = "".
-
-- The server determines each chart's directional bias from its ordered swingHighs and swingLows only: the last two highs and lows both rising means bullish; both falling means bearish; otherwise the bias is unclear. Gemini trend labels are descriptive hints only and never decide bias.
-- Use real visible swing structure only. For BUY, the last two visible swing highs and swing lows must both rise. A bounce within lower highs and lower lows is bearish, not bullish. For SELL, the last two visible swing highs and swing lows must both fall.
-- With two screenshots, the lower timeframe must agree with the higher-timeframe direction. Any disagreement means WAIT.
-- Do not produce a trade when setup structure is mixed, missing, or unsupported by clearly visible evidence.
-- Entry is the right-axis last-price tag on the lowest-timeframe screenshot. Ignore any crosshair value, tag with a “+” crosshair icon, OHLC header, broker BUY/SELL spread box, or rounded price estimate.
-- Targets must be exact visible swing levels beyond the entry. Return all available swing prices in the charts arrays. Never set TP1/TP2/TP3 to 1R/2R/3R or any calculated multiple.
-- Return each chart in the charts array in image order. Include its visible timeframe, direction/structure, exact visible swingHighs and swingLows, and its most recent visible candle high-low ranges. Do not copy levels or ranges between charts. If evidence is unclear, leave the corresponding array empty.
-- support and resistance are selected by the server from those swings; do not choose round-number or synthetic levels.
-- The server enforces market-entry target room, real TP1 R:R >= 1.5, stop distance (0.5x to 4x average entry-candle range), spikes (>3x average range among the last 3 entry candles), and timeframe agreement. A market-only room/R:R/spike failure may become a pending limit plan only when both timeframe structures agree, a real visible retest swing, structural stop, and visible TP1 pass the same risk/order checks. Higher-timeframe conflict, missing levels, or invalid stop remains WAIT.
-- For a valid pending plan, the server selects a retest from the nearest visible entry-chart swing low below price (BUY) or swing high above price (SELL), places the stop beyond the next visible structure with at least 0.5x average entry-candle range buffer, chooses TP1/TP2 from visible swings beyond that limit entry, enforces TP1 R:R >= 1.5, and sets expiry to 8 entry-timeframe candles. Never invent targets.
-- Never place SL inside market noise; the server calculates the final stop just beyond a visible swing structure with a measured buffer.
-- Confidence is calculated by the server from structure alignment, level room, real TP1 R:R, stop quality, and spike checks. Never use Gemini's confidence as the final score; plain WAIT receives a low server score.
-- Entry type is decided by the server; never label a setup as an active trade before its limit price is reached.
+MULTI-CHART EVIDENCE RULES (apply when two screenshots are attached):
+- Return one chart object per screenshot, in image order. Copy the visible timeframe label, visible axis price range, swing highs and swing lows in chronological order, and recent candle evidence for each image separately.
+- Read intervals from visible labels and normalize common aliases such as H1/1H, M15/15/15M, H4/4H, 60/1H, D/1D. Do not infer an unreadable timeframe. The server orders verified intervals from higher to lower; there is no fixed timeframe ratio requirement.
+- For each chart, describe trend and swing structure, but treat those labels as descriptive. The server derives structural bias from the ordered visible swing highs and lows.
+- Return only exact visible swing prices that fall within that chart's visible price range. Do not round, estimate, copy between screenshots, or create support/resistance values. The server selects nearest support and resistance from the swings, even when the final result is WAIT.
+- The current price is only the right-axis last-price marker on the lowest-timeframe screenshot. Ignore crosshair values, OHLC headers, spread boxes, and broker labels. If that marker cannot be read, set screenshotMarketPrice to "N/A".
+- For every chart, return up to the most recent 20 measurable candle ranges. For the lowest-timeframe chart, also return the six most recent visible candles as exact {open, high, low, close} values in chronological order. If any candle's values are unclear, omit OHLC evidence for that chart rather than estimating it.
+- The server independently evaluates trend continuation, pullback, support/resistance rejection, breakout and retest, liquidity sweep, market structure shift, momentum, and reversal. Each setup family has its own visible-evidence requirements. Do not require all families to pass one shared pattern checklist.
+- Gemini's suggested BUY/SELL/WAIT is advisory only. It cannot veto a setup the server independently validates, and it cannot override server validation. The server decides final direction, levels, order type, status, and confidence.
+- The server requires a visible structural stop and visible target in correct price order, checks the measured stop distance against entry-chart candle ranges, and rejects an extreme spike in the last three entry candles. A WAIT must name the concrete missing evidence or failed risk check; do not use a generic WAIT response.
+- The server calculates setup strength from its validation evidence and caps it at 80. Never treat Gemini's confidence as a score or claim accuracy.
+- The server never fabricates a market price, stop, target, swing, candle, or timeframe. Leave unreadable fields empty or mark the price N/A.
 
 The server logs the raw Gemini JSON response for every successful analysis, including WAIT; logs must contain no screenshot data or secrets.
 
@@ -2189,12 +2109,15 @@ Return the analysis in this exact JSON format:
       "visiblePriceRange": {"low": 1.0700, "high": 1.0810},
       "swingHighs": [1.0742, 1.0751],
       "swingLows": [1.0728, 1.0719],
-      "recentCandleRanges": [0.0002, 0.0003]
+      "recentCandleRanges": [0.0002, 0.0003],
+      "recentCandles": [
+        {"open": 1.0728, "high": 1.0731, "low": 1.0726, "close": 1.0730}
+      ]
     }
   ],
   "support": "leave empty; server selects a visible swing low",
   "resistance": "leave empty; server selects a visible swing high",
-  "trade": "BUY/SELL/WAIT",
+  "trade": "BUY/SELL/WAIT (advisory only; server decides)",
   "entryType": "BUY LIMIT/SELL LIMIT/BUY STOP/SELL STOP/IMMEDIATE BUY/IMMEDIATE SELL/WAITING",
   "triggerPrice": "price or empty",
   "screenshotMarketPrice": "exact right-axis last-price tag or N/A",
@@ -2236,7 +2159,7 @@ Return the analysis in this exact JSON format:
         }
       });
       
-      const analysisText = response.text;
+      const analysisText = String(response.text || '');
       rawGeminiOutput = String(analysisText || '');
       console.info(`[chart-analyzer] raw Gemini JSON: ${redactChartAnalyzerLog(rawGeminiOutput)}`);
       let analysis;
@@ -2315,65 +2238,26 @@ Return the analysis in this exact JSON format:
 
         analysis.entry = analysis.screenshotMarketPrice;
 
-        const analysisTimeframes = normalizeAnalysisTimeframes(analysis.timeframe);
-        const verifiedImage1 = visibleTimeframes.image1 || analysisTimeframes.image1;
-        const verifiedImage2 = base64Data2 ? visibleTimeframes.image2 || analysisTimeframes.image2 : null;
-        const verifiedTimeframes = new Set([verifiedImage1, verifiedImage2].filter((timeframe): timeframe is string => Boolean(timeframe)));
-        const image1Timeframe = verifiedImage1 || 'Unclear';
-        const image2Timeframe = verifiedImage2 || 'Unclear';
-        analysis.timeframe = base64Data2
-          ? `${image1Timeframe}/${image2Timeframe}`
-          : image1Timeframe;
-        for (const field of ['trend', 'marketStructure', 'reasoning', 'warnings']) {
-          if (typeof analysis[field] === 'string') {
-            analysis[field] = sanitizeUnverifiedTimeframes(analysis[field], verifiedTimeframes)
-              || 'Analysis is limited to what is clearly visible in the uploaded screenshot(s).';
-          }
-        }
-        const modelTfStatus = String(analysis.tfStatus || '').toUpperCase();
-        const bothTimeframesVerified = Boolean(base64Data2 && verifiedImage1 && verifiedImage2);
-        analysis.tfStatus = bothTimeframesVerified && (modelTfStatus === 'ALIGNED' || modelTfStatus === 'CONFLICT')
-          ? modelTfStatus
-          : 'SINGLE';
-        analysis.tfNote = analysis.tfStatus === 'ALIGNED'
-          ? `The ${visibleTimeframes.image1} and ${visibleTimeframes.image2} screenshots show aligned directional structure.`
-          : analysis.tfStatus === 'CONFLICT'
-            ? `The ${visibleTimeframes.image1} and ${visibleTimeframes.image2} screenshots show conflicting directional structure.`
-            : '';
-
-        analysis = applyChartAnalyzerStrategy(
-          analysis,
-          base64Data2 ? [verifiedImage1, verifiedImage2] : [verifiedImage1],
+        const declaredTimeframes = String(analysis.timeframe || '').split(/\s*(?:\/|,|;|\band\b|&)\s*/i);
+        const returnedCharts = Array.isArray(analysis.charts) ? analysis.charts : [];
+        const expectedChartCount = image2 ? 2 : 1;
+        const resolvedTimeframes = Array.from({ length: expectedChartCount }, (_, index) =>
+          normalizeChartTimeframe(returnedCharts[index]?.timeframe) || normalizeChartTimeframe(declaredTimeframes[index]),
         );
-        const trade = String(analysis.trade || '').toUpperCase();
-        const entryType = String(analysis.entryType || '').toUpperCase();
-        const isValidatedLimitPlan = analysis.limitPlanValidated === true
-          && ((trade === 'BUY' && entryType === 'BUY LIMIT') || (trade === 'SELL' && entryType === 'SELL LIMIT'));
-        analysis.entryType = isValidatedLimitPlan ? entryType
-          : trade === 'BUY'
-            ? (entryType === 'IMMEDIATE BUY' || entryType === 'BUY STOP' ? entryType : 'BUY STOP')
-            : trade === 'SELL'
-              ? (entryType === 'IMMEDIATE SELL' || entryType === 'SELL STOP' ? entryType : 'SELL STOP')
-              : 'WAITING';
+        analysis.timeframe = resolvedTimeframes.length && resolvedTimeframes.every(Boolean)
+          ? resolvedTimeframes.join('/')
+          : '';
+        analysis.tfStatus = 'SINGLE';
+        analysis.tfNote = '';
+        analysis = applyChartAnalyzerEngine(analysis, resolvedTimeframes);
       }
 
       const direction = String(analysis.trade || '').toUpperCase();
-      const requestedEntryType = String(analysis.entryType || '').toUpperCase();
-      const hasCompletedConfirmation = requestedEntryType === 'IMMEDIATE BUY' || requestedEntryType === 'IMMEDIATE SELL';
-      const isValidatedLimitPlan = analysis.limitPlanValidated === true
-        && ((direction === 'BUY' && requestedEntryType === 'BUY LIMIT') || (direction === 'SELL' && requestedEntryType === 'SELL LIMIT'));
-
       if (direction === 'BUY' || direction === 'SELL') {
-        if (isValidatedLimitPlan) {
-          analysis.status = 'PLANNED';
-          analysis.triggerPrice = analysis.entry;
-        } else if (!hasCompletedConfirmation) {
-          analysis.entryType = direction === 'BUY' ? 'BUY STOP' : 'SELL STOP';
-          analysis.status = Number(analysis.confidence) >= 65 ? 'PLANNED' : 'WAITING';
-          analysis.triggerPrice = analysis.triggerPrice || analysis.resistance || analysis.support || '';
-          analysis.warnings = `Waiting for a confirmed directional close beyond the visible breakout/breakdown trigger before entry. ${analysis.warnings || ''}`.trim();
-        }
+        analysis.status = 'PLANNED';
+        analysis.entryType = direction === 'BUY' ? 'IMMEDIATE BUY' : 'IMMEDIATE SELL';
       } else {
+        analysis.trade = 'WAIT';
         analysis.entryType = 'WAITING';
         analysis.status = 'WAITING';
       }
@@ -2516,19 +2400,6 @@ Return the analysis in this exact JSON format:
   });
 
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
-
-  app.post("/api/admin/signal-builder/analyze-chart", requireAdmin, upload.single('image'), async (req, res) => {
-    try {
-      if (!req.file) return res.status(400).json({ error: 'Chart image required' });
-      const { pair, timeframe } = req.body || {};
-      const result = await analyzeChartWithGemini(req.file.buffer, pair ? String(pair) : undefined, timeframe ? String(timeframe) : undefined);
-      if ('error' in result) return res.status(500).json({ error: result.error });
-      res.json({ success: true, suggestion: result });
-    } catch (e: any) {
-      console.error('[signal-builder/analyze-chart] error:', e);
-      res.status(500).json({ error: e.message || 'Chart analysis failed' });
-    }
-  });
 
   app.post("/api/admin/signal-builder/publish", requireAdmin, async (req, res) => {
     try {
