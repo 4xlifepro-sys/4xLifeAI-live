@@ -106,6 +106,11 @@ test('a validated rejection can be evaluated independently when timeframes confl
 test('rejects a recent extreme candle spike', () => {
   const entry = chart('15M');
   entry.recentCandleRanges = [...balancedRanges.slice(0, -3), 2, 0.5, 0.5];
+  entry.recentCandles = [
+    ...(entry.recentCandles as ScreenshotCandle[]).slice(0, -3),
+    { open: 100, high: 101.5, low: 99.5, close: 100.2 },
+    ...(entry.recentCandles as ScreenshotCandle[]).slice(-2),
+  ];
   const result = applyChartAnalyzerEngine(analysis([entry]), ['15M']);
   assert.equal(result.trade, 'WAIT');
   assert.match(result.waitReason, /3x|spike|volatility/i);
@@ -134,6 +139,42 @@ test('normalizes common timeframe aliases', () => {
     assert.equal(normalizeChartTimeframe(alias), canonical);
   }
   assert.equal(normalizeChartTimeframe('unreadable'), null);
+});
+
+test('reproduces the production Jul 26 XAUUSD screenshot pair', () => {
+  const result = applyChartAnalyzerEngine({
+    ...analysis([
+      {
+        timeframe: '1H',
+        visiblePriceRange: { low: 3880, high: 4240 },
+        swingHighs: [4140, 4068],
+        swingLows: [3908, 3928],
+        recentCandleRanges: [10, 12.5, 15, 8, 11.2, 9.5, 14, 13.1, 10.5, 7.8, 9, 11.5, 12, 8.5, 10, 9.2, 11, 13.5, 14.2, 12.8],
+      },
+      {
+        timeframe: '15M',
+        visiblePriceRange: { low: 3900, high: 4040 },
+        swingHighs: [4035, 3995],
+        swingLows: [3912, 3925],
+        recentCandleRanges: [3.5, 4.2, 5.1, 3.8, 4.5, 6, 3.2, 4, 5.5, 4.8, 3.9, 4.1, 5, 6.2, 4.3, 3.7, 4.6, 5.2, 4, 3.6],
+        recentCandles: [
+          { open: 3945, high: 3949, low: 3944, close: 3947.5 },
+          { open: 3947.5, high: 3951.6, low: 3946, close: 3949.8 },
+          { open: 3949.8, high: 3952.1, low: 3949.6, close: 3949.8 },
+          { open: 3949.8, high: 3950.5, low: 3947, close: 3948.5 },
+          { open: 3948.5, high: 3949.2, low: 3946.5, close: 3947.2 },
+          { open: 3947.2, high: 3949.8, low: 3947, close: 3949.8 },
+        ],
+      },
+    ], '3949.870000'),
+    instrument: 'XAUUSD',
+  }, ['1H', '15M']);
+  assert.equal(result.trade, 'WAIT');
+  assert.ok(Number(result.confidence) <= 30);
+  assert.match(result.waitReason, /Higher and entry swing structure do not confirm/i);
+  assert.doesNotMatch(result.waitReason, /recent entry candles are not readable/i);
+  assert.equal(result.support, '3928.00');
+  assert.equal(result.resistance, '3995.00');
 });
 
 test('formats Gold to two decimals and JPY to three decimals', () => {

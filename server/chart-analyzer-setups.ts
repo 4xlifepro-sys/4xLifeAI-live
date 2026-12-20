@@ -69,8 +69,8 @@ function visibleLevels(chart: SetupChartEvidence, type: 'swingHighs' | 'swingLow
 }
 
 function averageEntryRange(chart: SetupChartEvidence): number | null {
-  const ranges = numericArray(chart.recentCandleRanges).slice(-20);
-  if (ranges.length < 6) return null;
+  const ranges = validatedRecentCandleRanges(chart).slice(-20);
+  if (ranges.length < 4) return null;
   const baseline = ranges.slice(0, -3);
   const average = baseline.reduce((sum, range) => sum + range, 0) / baseline.length;
   return Number.isFinite(average) && average > 0 ? average : null;
@@ -93,17 +93,15 @@ function validCandles(chart: SetupChartEvidence): ScreenshotCandle[] {
     return { open, high, low, close };
   });
   if (candles.length < 3 || candles.some((candle) => candle === null)) return [];
-  const ranges = numericArray(chart.recentCandleRanges).slice(-candles.length);
-  if (ranges.length !== candles.length) return [];
-  return candles.filter((candle): candle is ScreenshotCandle => candle !== null).filter((candle, index) => {
-    const measuredRange = candle.high - candle.low;
-    const tolerance = Math.max(measuredRange * 0.1, 10 ** -symbolPrecisionForCandle(measuredRange));
-    return Math.abs(measuredRange - ranges[index]) <= tolerance;
-  });
+  return candles.filter((candle): candle is ScreenshotCandle => candle !== null);
 }
 
-function symbolPrecisionForCandle(value: number): number {
-  return value < 0.1 ? 5 : 2;
+export function validatedRecentCandleRanges(chart: SetupChartEvidence): number[] {
+  const reportedRanges = numericArray(chart.recentCandleRanges).slice(-20);
+  const candles = validCandles(chart);
+  if (candles.length < 3) return reportedRanges;
+  const measuredRecentRanges = candles.map((candle) => candle.high - candle.low);
+  return [...reportedRanges.slice(0, -measuredRecentRanges.length), ...measuredRecentRanges];
 }
 
 function strictStructureBias(chart: SetupChartEvidence): SetupDirection | null {

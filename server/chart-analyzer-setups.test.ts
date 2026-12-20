@@ -101,7 +101,7 @@ test('detects a reversal engulfing candle at nearby visible support', () => {
   assert.ok(hasType(result, 'reversal', 'BUY'));
 });
 
-test('keeps structure candidates independent when OHLC evidence is missing or invalid', () => {
+test('keeps candle evidence independent from missing or mismatched summary ranges', () => {
   const missing = chart();
   delete missing.recentCandles;
   const missingResult = evaluateScreenshotSetups([missing], 100);
@@ -110,8 +110,8 @@ test('keeps structure candidates independent when OHLC evidence is missing or in
   assert.equal(missingResult.rejections.length, 7);
   assert.ok(missingResult.rejections.every((rejection) => rejection.reason.includes('validated OHLC')));
 
-  const inconsistent = chart();
-  inconsistent.recentCandles = Array.from({ length: 6 }, () => ({ open: 100, high: 101, low: 99, close: 100 }));
-  const invalidResult = evaluateScreenshotSetups([inconsistent], 100);
-  assert.ok(invalidResult.rejections.some((rejection) => rejection.reason.includes('validated OHLC')));
+  const mismatchedSummary = chart();
+  mismatchedSummary.recentCandleRanges = Array(20).fill(10);
+  const mismatchResult = evaluateScreenshotSetups([mismatchedSummary], 100);
+  assert.ok(!mismatchResult.rejections.some((rejection) => rejection.reason.includes('validated OHLC')));
 });

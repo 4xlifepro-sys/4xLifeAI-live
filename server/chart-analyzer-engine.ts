@@ -1,4 +1,4 @@
-import { evaluateScreenshotSetups, type SetupChartEvidence, type ScreenshotSetupCandidate } from './chart-analyzer-setups.js';
+import { evaluateScreenshotSetups, type SetupChartEvidence, type ScreenshotSetupCandidate, validatedRecentCandleRanges } from './chart-analyzer-setups.js';
 
 export interface ChartAnalyzerResult {
   [key: string]: any;
@@ -91,15 +91,15 @@ function structureDirection(chart: SetupChartEvidence): Direction | null {
 }
 
 function averageEntryRange(chart: SetupChartEvidence): number | null {
-  const ranges = positiveValues(chart.recentCandleRanges).slice(-20);
-  if (ranges.length < 6) return null;
+  const ranges = validatedRecentCandleRanges(chart).slice(-20);
+  if (ranges.length < 4) return null;
   const baseline = ranges.slice(0, -3);
   const average = baseline.reduce((sum, range) => sum + range, 0) / baseline.length;
   return Number.isFinite(average) && average > 0 ? average : null;
 }
 
 function hasRecentSpike(chart: SetupChartEvidence, averageRange: number): boolean {
-  return positiveValues(chart.recentCandleRanges).slice(-3).some((range) => range > averageRange * 3);
+  return validatedRecentCandleRanges(chart).slice(-3).some((range) => range > averageRange * 3);
 }
 
 function candidateRank(candidate: ScreenshotSetupCandidate, context: Direction | null): number {
