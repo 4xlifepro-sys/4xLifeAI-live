@@ -10,7 +10,8 @@ import {
   generateReason,
 } from "./server/signal-builder.js";
 import { predictNewsFromCalendar } from "./server/news-prediction.js";
-import { applyChartAnalyzerEngine, getChartAnalyzerWaitRule, normalizeChartTimeframe } from "./server/chart-analyzer-engine.js";
+import { decideForSite, type Evidence } from "./server/strategyDecision.js";
+import { CHART_READER_PROMPT, CHART_READER_RESPONSE_SCHEMA, parseChartReaderResponse } from "./server/chart-analyzer-reader.js";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
@@ -34,7 +35,7 @@ import {
   utcDateKey,
 } from './server/chart-analyzer-security.js';
 import { randomUUID } from 'crypto';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, PartMediaResolutionLevel } from '@google/genai';
 
 const adminAlertCooldown = new Map<string, number>();
 let notificationsTableAvailable = true;
@@ -1283,10 +1284,10 @@ async function startServer() {
     if (entry === null || sl === null || tp1 === null) {
       return { ok: false, error: 'Missing required price levels' };
     }
-    const validated = applyChartAnalyzerEngine(
-      analysis,
-      String(analysis.timeframe || '').split('/'),
-    );
+    if (!analysis.judgeEvidence || typeof analysis.judgeEvidence !== 'object') {
+      return { ok: false, error: 'Signal is missing server validation evidence' };
+    }
+    const validated = decideForSite(analysis.judgeEvidence as Evidence);
     const sameValidatedPrice = (candidate: unknown, actual: unknown) => {
       const candidatePrice = num(candidate);
       const actualPrice = num(actual);
@@ -1298,7 +1299,7 @@ async function startServer() {
       || !sameValidatedPrice(tp1, validated.tp1)
       || (tp2 !== null && !sameValidatedPrice(tp2, validated.tp2))
       || (tp3 !== null && !sameValidatedPrice(tp3, validated.tp3))
-      || (isLimitPlan && !validated.limitPlanValidated)) {
+      || isLimitPlan !== (validated.entryType === 'LIMIT')) {
       return { ok: false, error: 'Signal does not match server-validated screenshot levels' };
     }
     if (isLimitPlan && (analysis.limitExpiryCandles !== 8 || !analysis.limitExpiryTimeframe)) {
@@ -2026,6 +2027,8 @@ async function startServer() {
     return next();
   }, chartAnalyzerDailyLimit, async (req, res) => {
     let rawGeminiOutput = '';
+    let swingCounts: Array<{ timeframe: string | null; swingHighs: number; swingLows: number }> = [];
+    let waitRuleForLog = 'GEMINI_JSON_INCOMPLETE';
     try {
       const { imageBase64, chartType, imageBase64_2, timezone } = req.body;
       
@@ -2045,7 +2048,7 @@ async function startServer() {
       const tz = typeof timezone === 'string' && timezone ? timezone : undefined;
       const calendarBlock = buildCalendarPromptBlock(calendarEvents, tz);
       
-      const chartAnalyzerPrompt = `You are the screenshot chart READER for 4xLifeAI. Read visible evidence and return it in the existing analysis JSON shape. You do not make the final trading decision; the server-side strategy judge is authoritative.
+      const legacyChartAnalyzerPrompt = `You are the screenshot chart READER for 4xLifeAI. Read visible evidence and return it in the existing analysis JSON shape. You do not make the final trading decision; the server-side strategy judge is authoritative.
 
 HIGH-IMPACT ECONOMIC CALENDAR (red-folder events only, ${tz ? "times in the USER'S LOCAL time" : 'times in GMT/UTC'}):
 ${calendarBlock}
@@ -2142,58 +2145,72 @@ The fields trade, entryType, entry, stopLoss, tp1, tp2, tp3, riskReward, confide
   "tfStatus": "ALIGNED/CONFLICT/SINGLE",
   "tfNote": "one short sentence, or empty string"
 }`;
+      const chartAnalyzerPrompt = CHART_READER_PROMPT;
       
-      const parts: any[] = [
-        { text: chartAnalyzerPrompt },
-        { inlineData: { mimeType: image1.mimeType, data: base64Data } }
-      ];
-      if (image2) parts.push({ inlineData: { mimeType: image2.mimeType, data: base64Data2 } });
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: [{
-          role: 'user',
-          parts
-        }],
-        config: {
-          temperature: 0,
-          responseMimeType: 'application/json'
-        }
-      });
-      
-      const analysisText = String(response.text || '');
-      rawGeminiOutput = String(analysisText || '');
-      console.info(`[chart-analyzer] raw Gemini JSON: ${redactChartAnalyzerLog(rawGeminiOutput)}`);
-      let analysis;
-      
-      try {
-        analysis = JSON.parse(analysisText);
-      } catch (e) {
-        // If the analysis provider didn't return pure JSON, extract it
-        const jsonMatch = analysisText.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          analysis = JSON.parse(jsonMatch[0]);
-        } else {
-          analysis = {
-            instrument: "Unknown",
-            timeframe: "Unknown",
-            trend: "Unable to determine",
-            marketStructure: "Analysis failed to parse",
-            support: "N/A",
-            resistance: "N/A",
-            trade: "WAIT",
-            entry: "N/A",
-            stopLoss: "N/A",
-            tp1: "N/A",
-            tp2: "N/A",
-            tp3: "N/A",
-            riskReward: "N/A",
-            confidence: 0,
-            reasoning: analysisText,
-            warnings: "Could not parse structured response"
-          };
-        }
+      const expectedChartCount = image2 ? 2 : 1;
+      let analysisText = '';
+      let readerResponse = null;
+      let analysis: any;
+      for (let attempt = 0; attempt < 2 && !readerResponse; attempt++) {
+        const parts: any[] = [
+          { text: chartAnalyzerPrompt },
+          { inlineData: { mimeType: image1.mimeType, data: base64Data, mediaResolution: { level: PartMediaResolutionLevel.MEDIA_RESOLUTION_ULTRA_HIGH } } },
+        ];
+        if (image2) parts.push({ inlineData: { mimeType: image2.mimeType, data: base64Data2, mediaResolution: { level: PartMediaResolutionLevel.MEDIA_RESOLUTION_ULTRA_HIGH } } });
+        const response = await ai.models.generateContent({
+          model: 'gemini-2.5-flash',
+          contents: [{ role: 'user', parts }],
+          config: {
+            temperature: 0,
+            seed: 0,
+            responseMimeType: 'application/json',
+            responseSchema: CHART_READER_RESPONSE_SCHEMA,
+          },
+        });
+        analysisText = String(response.text || '');
+        rawGeminiOutput = analysisText;
+        console.info(`[chart-analyzer] raw Gemini JSON attempt ${attempt + 1}: ${redactChartAnalyzerLog(rawGeminiOutput)}`);
+        readerResponse = parseChartReaderResponse(analysisText, expectedChartCount);
+        if (!readerResponse && attempt === 0) console.warn('[chart-analyzer] incomplete reader JSON; retrying once');
       }
+      if (!readerResponse) throw new Error('Gemini reader returned incomplete JSON after one retry');
+
+      const evidence: Evidence = {
+        instrument: readerResponse.instrument,
+        price: readerResponse.price,
+        charts: readerResponse.charts.map((chart) => ({
+          timeframe: chart.timeframe || '',
+          swingHighs: chart.swingHighs,
+          swingLows: chart.swingLows,
+          recentCandleRanges: chart.recentCandleRanges,
+        })),
+      };
+      swingCounts = readerResponse.charts.map((chart) => ({
+        timeframe: chart.timeframe,
+        swingHighs: chart.swingHighs.length,
+        swingLows: chart.swingLows.length,
+      }));
+      console.info(`[chart-analyzer] reader swing counts: ${redactChartAnalyzerLog(JSON.stringify(swingCounts))}`);
+      const decision = decideForSite(evidence);
+      analysis = {
+        ...decision,
+        entryType: decision.trade === 'WAIT'
+          ? 'WAITING'
+          : decision.entryType === 'LIMIT'
+            ? `${decision.trade} LIMIT`
+            : `IMMEDIATE ${decision.trade}`,
+        status: decision.trade === 'WAIT' ? 'WAITING' : 'PLANNED',
+        limitPlanValidated: decision.trade !== 'WAIT' && decision.entryType === 'LIMIT',
+        judgeEvidence: evidence,
+        limitExpiryCandles: decision.entryType === 'LIMIT' ? 8 : undefined,
+        limitExpiryTimeframe: decision.entryType === 'LIMIT' ? decision.timeframe.split('/').at(-1) : undefined,
+        newsHasEvent: false,
+        newsEvent: '',
+        newsTime: null,
+        newsPrediction: 'NEUTRAL',
+        newsReason: '',
+        newsBigMove: false,
+      };
       
       if (analysis && typeof analysis === 'object') {
         const eventCurrencies = pairCurrencies(normalizePair(String(analysis.instrument || '')));
@@ -2233,32 +2250,15 @@ The fields trade, entryType, entry, stopLoss, tp1, tp2, tp3, riskReward, confide
           : undefined;
         analysis.newsBigMove = analysis.newsHasEvent && analysis.newsBigMove === true;
 
-        const screenshotMarketPrice = Number(analysis.screenshotMarketPrice);
-        analysis.screenshotMarketPrice = Number.isFinite(screenshotMarketPrice) && screenshotMarketPrice > 0
-          ? screenshotMarketPrice.toString()
-          : 'N/A';
 
-        analysis.entry = analysis.screenshotMarketPrice;
-
-        const declaredTimeframes = String(analysis.timeframe || '').split(/\s*(?:\/|,|;|\band\b|&)\s*/i);
-        const returnedCharts = Array.isArray(analysis.charts) ? analysis.charts : [];
-        const expectedChartCount = image2 ? 2 : 1;
-        const resolvedTimeframes = Array.from({ length: expectedChartCount }, (_, index) =>
-          normalizeChartTimeframe(returnedCharts[index]?.timeframe) || normalizeChartTimeframe(declaredTimeframes[index]),
-        );
-        analysis.timeframe = resolvedTimeframes.length && resolvedTimeframes.every(Boolean)
-          ? resolvedTimeframes.join('/')
-          : '';
-        analysis.tfStatus = 'SINGLE';
-        analysis.tfNote = '';
-        analysis = applyChartAnalyzerEngine(analysis, resolvedTimeframes);
       }
 
+      waitRuleForLog = String(analysis.waitRule || 'NONE');
+      console.info(`[chart-analyzer] decision: ${redactChartAnalyzerLog(JSON.stringify({ trade: analysis.trade, waitRule: waitRuleForLog, swingCounts }))}`);
       if (analysis.trade === 'WAIT') {
         const waitDiagnostics = {
-          rule: getChartAnalyzerWaitRule(analysis),
+          rule: waitRuleForLog,
           reason: redactChartAnalyzerLog(analysis.waitReason || analysis.reasoning || '').slice(0, 500),
-          setupDiagnostics: analysis.strategyDiagnostics || null,
         };
         console.warn(`[chart-analyzer] WAIT rule: ${redactChartAnalyzerLog(JSON.stringify(waitDiagnostics))}`);
       }
@@ -2266,7 +2266,9 @@ The fields trade, entryType, entry, stopLoss, tp1, tp2, tp3, riskReward, confide
       const direction = String(analysis.trade || '').toUpperCase();
       if (direction === 'BUY' || direction === 'SELL') {
         analysis.status = 'PLANNED';
-        analysis.entryType = direction === 'BUY' ? 'IMMEDIATE BUY' : 'IMMEDIATE SELL';
+        if (analysis.entryType !== 'BUY LIMIT' && analysis.entryType !== 'SELL LIMIT') {
+          analysis.entryType = `IMMEDIATE ${direction}`;
+        }
       } else {
         analysis.trade = 'WAIT';
         analysis.entryType = 'WAITING';
@@ -2279,6 +2281,7 @@ The fields trade, entryType, entry, stopLoss, tp1, tp2, tp3, riskReward, confide
     } catch (e: any) {
       const finalizeUsage = (req as any).chartAnalyzerCommitUsage;
       if (finalizeUsage) await finalizeUsage(false).catch(() => {});
+      console.error(`[chart-analyzer] failed run diagnostics: ${redactChartAnalyzerLog(JSON.stringify({ waitRule: waitRuleForLog, swingCounts }))}`);
       if (rawGeminiOutput) {
         console.error(`[chart-analyzer] failed run raw Gemini JSON: ${redactChartAnalyzerLog(rawGeminiOutput)}`);
       } else {
