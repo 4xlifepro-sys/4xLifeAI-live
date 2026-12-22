@@ -1266,8 +1266,11 @@ async function startServer() {
     if (!supabase) return { ok: false, error: 'Supabase not available' };
 
     const trade = String(analysis.trade || '').toUpperCase();
+    if (analysis.status !== 'PLANNED') {
+      return { ok: false, error: 'Directional bias is not an approved signal' };
+    }
     const entryType = String(analysis.entryType || '').toUpperCase();
-    const isLimitPlan = analysis.limitPlanValidated === true
+    const isLimitPlan = analysis.status === 'PLANNED' && analysis.limitPlanValidated === true
       && ((trade === 'BUY' && entryType === 'BUY LIMIT') || (trade === 'SELL' && entryType === 'SELL LIMIT'));
     if (trade !== 'BUY' && trade !== 'SELL') {
       return { ok: false, error: `Invalid trade direction: ${analysis.trade}` };
@@ -1293,7 +1296,8 @@ async function startServer() {
       const actualPrice = num(actual);
       return candidatePrice !== null && actualPrice !== null && Math.abs(candidatePrice - actualPrice) <= 1e-8;
     };
-    if (validated.trade !== direction
+    if (validated.status !== 'PLANNED' || analysis.status !== validated.status
+      || validated.trade !== direction
       || !sameValidatedPrice(entry, validated.entry)
       || !sameValidatedPrice(sl, validated.stopLoss)
       || !sameValidatedPrice(tp1, validated.tp1)
@@ -2196,7 +2200,7 @@ The fields trade, entryType, entry, stopLoss, tp1, tp2, tp3, riskReward, confide
         ...decision,
         entryType: decision.entryType,
         status: decision.status,
-        limitPlanValidated: decision.trade !== 'WAIT' && decision.entryType.endsWith('LIMIT'),
+        limitPlanValidated: decision.status === 'PLANNED' && decision.trade !== 'WAIT' && decision.entryType.endsWith('LIMIT'),
         judgeEvidence: evidence,
         limitExpiryCandles: decision.entryType.endsWith('LIMIT') ? 8 : undefined,
         limitExpiryTimeframe: decision.limitExpiryTimeframe || undefined,

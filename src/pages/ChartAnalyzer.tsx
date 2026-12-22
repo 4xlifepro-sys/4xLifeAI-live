@@ -227,7 +227,7 @@ export default function ChartAnalyzer() {
   const handleReset = () => { setSelectedImage(null); setSelectedFileName(''); setSelectedImage2(null); setSelectedFileName2(''); setResult(null); setError(''); setAnalysisStep(0); if (fileInputRef.current) fileInputRef.current.value = ''; if (fileInput2Ref.current) fileInput2Ref.current.value = ''; };
 
   const handleSendConfirm = async () => {
-    if (!result || !isAdmin || isPublishing) return;
+    if (!result || !isAdmin || result.status !== 'PLANNED' || isPublishing) return;
     setIsPublishing(true);
     setPublishMessage('');
     try {
@@ -556,11 +556,11 @@ export default function ChartAnalyzer() {
 
               {/* Use these prices to [BUY/SELL] */}
               <p className="text-xs text-slate-500 font-medium">
-                {result.trade.toUpperCase() === 'BUY' && '🔼 Use these prices to BUY'}
-                {result.trade.toUpperCase() === 'SELL' && '🔽 Use these prices to SELL'}
+                {result.trade.toUpperCase() === 'BUY' && (result.status === 'PLANNED' ? '🔼 Use these prices to BUY' : 'BUY bias; setup not approved')}
+                {result.trade.toUpperCase() === 'SELL' && (result.status === 'PLANNED' ? '🔽 Use these prices to SELL' : 'SELL bias; setup not approved')}
                 {result.trade.toUpperCase() === 'WAIT' && '⏸️ Wait for a better setup - do NOT trade now'}
               </p>
-              <p className="text-xs text-slate-500">{result.entryType?.endsWith('LIMIT') ? `${result.entryType} is pending and is not active until price reaches the Entry below.` : 'Entry uses the visible current-price marker from the lowest-timeframe screenshot.'} Screenshot price: {result.screenshotMarketPrice || 'Unavailable'}.</p>
+              <p className="text-xs text-slate-500">{result.status === 'DIRECTIONAL_ONLY' ? 'Tentative structure levels only. This setup is not approved for execution.' : result.entryType?.endsWith('LIMIT') ? `${result.entryType} is pending and is not active until price reaches the Entry below.` : 'Entry uses the visible current-price marker from the lowest-timeframe screenshot.'} Screenshot price: {result.screenshotMarketPrice || 'Unavailable'}.</p>
 
               {result.trade.toUpperCase() === 'WAIT' && isRealPrice(result.entry) && isRealPrice(result.stopLoss) && isRealPrice(result.tp1) && (
                 <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl p-3 flex items-start gap-2.5">
@@ -603,7 +603,7 @@ export default function ChartAnalyzer() {
             </div>
 
             {/* News Bias strip — one line, tap to expand */}
-            {isAdmin && result.trade.toUpperCase() !== 'WAIT' && (
+            {isAdmin && result.status === 'PLANNED' && result.trade.toUpperCase() !== 'WAIT' && (
               <div className="rounded-2xl border border-amber-400/40 bg-amber-400/10 p-5">
                 <p className="text-xs font-bold uppercase tracking-widest text-amber-300">Admin confirmation</p>
                 <p className="mt-2 text-sm text-slate-300">Publish this screenshot-based setup using the chart Entry shown above.</p>

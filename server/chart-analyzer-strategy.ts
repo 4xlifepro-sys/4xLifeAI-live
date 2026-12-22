@@ -163,8 +163,8 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
   const base = makeBase(instrument, price, timeframe);
 
   if (!charts.length) return base;
-  const allHighs = charts.flatMap((chart) => chart.highs);
-  const allLows = charts.flatMap((chart) => chart.lows);
+  const allHighs = Array.from(new Set(charts.flatMap((chart) => chart.highs)));
+  const allLows = Array.from(new Set(charts.flatMap((chart) => chart.lows)));
   const visibleSupport = price === null ? [] : allLows.filter((level) => level < price).sort((a, b) => b - a);
   const visibleResistance = price === null ? [] : allHighs.filter((level) => level > price).sort((a, b) => a - b);
   const digits = precisionFor(instrument, price ?? 1);
@@ -271,26 +271,26 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
   const targetRatio = (level: number) => (toTicks(level) - entryTicks) * -stopDirection / riskTicks;
   const formatRatio = (ratio: number) => `1:${ratio.toFixed(2)}`;
   const rr = target === undefined ? 0 : targetRatio(target);
+  result.entryType = entryType;
+  result.limitExpiryTimeframe = lowerChart.timeframe;
+  result.entry = (entryTicks / scale).toFixed(digits);
+  result.stopLoss = (stopTicks / scale).toFixed(digits);
+  result.tp1 = target === undefined ? 'N/A' : target.toFixed(digits);
+  result.tp2 = targets[1] === undefined ? 'N/A' : targets[1].toFixed(digits);
+  result.tp3 = targets[2] === undefined ? 'N/A' : targets[2].toFixed(digits);
+  result.riskReward = target === undefined ? 'N/A' : formatRatio(rr);
+  if (targets[1] !== undefined) result.tp2RiskReward = formatRatio(targetRatio(targets[1]));
+  if (targets[2] !== undefined) result.tp3RiskReward = formatRatio(targetRatio(targets[2]));
   if (target === undefined || rr < 1.5) {
     result.confidence = Math.min(result.confidence, 25);
     result.waitRule = target === undefined ? 'NO_VISIBLE_TARGET' : 'TARGET_RR_BELOW_1_5';
-    result.warnings = `${result.warnings} Directional bias only: the nearest visible target does not provide 1.5R from a stop beyond the pullback swing.`.trim();
-    result.reasoning = `${result.reasoning} No executable plan was created; no nearer obstacle was skipped.`;
+    result.warnings = `${result.warnings} Directional bias only: the nearest visible target does not provide 1.5R from a stop beyond the pullback swing. Do not publish or execute this plan.`.trim();
+    result.reasoning = `${result.reasoning} The displayed structure levels are tentative; no executable plan was approved and no nearer obstacle was skipped.`;
     return result;
   }
 
   result.status = 'PLANNED';
   result.waitRule = 'NONE';
-  result.entryType = entryType;
-  result.limitExpiryTimeframe = lowerChart.timeframe;
-  result.entry = (entryTicks / scale).toFixed(digits);
-  result.stopLoss = (stopTicks / scale).toFixed(digits);
-  result.tp1 = target.toFixed(digits);
-  result.tp2 = targets[1] === undefined ? 'N/A' : targets[1].toFixed(digits);
-  result.tp3 = targets[2] === undefined ? 'N/A' : targets[2].toFixed(digits);
-  result.riskReward = formatRatio(rr);
-  if (targets[1] !== undefined) result.tp2RiskReward = formatRatio(targetRatio(targets[1]));
-  if (targets[2] !== undefined) result.tp3RiskReward = formatRatio(targetRatio(targets[2]));
   result.confidence = Math.min(80, (aligned ? 35 : 22) + 15 + (rr >= 2 ? 20 : 15) + (entryType.startsWith('IMMEDIATE') ? 10 : 5));
   result.reasoning = `${directionalChart.timeframe} ${directionalChart.bias.toLowerCase()} swing structure. ${direction === 'BUY' ? 'The plan buys a pullback to visible support' : 'The plan sells a bounce to visible resistance'}; the stop is beyond that swing and TP1 is the nearest visible opposing level.`;
   if (conflict) result.warnings = `The higher- and lower-timeframe structures conflict; direction follows the higher-timeframe bias and setup strength is reduced. ${stopWarning}`.trim();

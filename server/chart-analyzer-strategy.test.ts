@@ -71,8 +71,52 @@ test('the wider stop rechecks the original nearest target instead of promoting T
   assert.equal(result.trade, 'BUY');
   assert.equal(result.status, 'DIRECTIONAL_ONLY');
   assert.equal(result.waitRule, 'TARGET_RR_BELOW_1_5');
+  assert.equal(result.entry, '104.00000');
+  assert.equal(result.stopLoss, '102.00000');
+  assert.equal(result.tp1, '106.00000');
+  assert.equal(result.riskReward, '1:1.00');
+  assert.equal(result.tp2RiskReward, '1:3.00');
+  assert.match(result.warnings, /Do not publish or execute this plan\./);
+});
+
+test('the 4591 gold SELL keeps tentative structure levels when TP1 is below 1.5R', () => {
+  const result = decideScreenshotStrategy({
+    instrument: 'XAUUSD',
+    price: 4591.23,
+    charts: [
+      { timeframe: 'H1', swingHighs: [4675, 4640, 4595], swingLows: [4580, 4570, 4567], recentCandleRanges: [8, 8, 8] },
+      { timeframe: 'M15', swingHighs: [4675, 4640, 4595], swingLows: [4590, 4580, 4570], recentCandleRanges: [4, 4, 4] },
+    ],
+  });
+  assert.equal(result.trade, 'SELL');
+  assert.equal(result.status, 'DIRECTIONAL_ONLY');
+  assert.equal(result.waitRule, 'TARGET_RR_BELOW_1_5');
+  assert.equal(result.entryType, 'SELL LIMIT');
+  assert.equal(result.entry, '4595.000');
+  assert.equal(result.stopLoss, '4601.000');
+  assert.equal(result.tp1, '4590.000');
+  assert.equal(result.tp2, '4580.000');
+  assert.equal(result.tp3, '4570.000');
+  assert.equal(result.riskReward, '1:0.83');
+  assert.equal(result.tp2RiskReward, '1:2.50');
+  assert.equal(result.tp3RiskReward, '1:4.17');
+  assert.equal(result.support, '4590.000');
+  assert.equal(result.resistance, '4595.000');
+});
+
+test('a missing target keeps the real entry and stop but cannot invent TP1', () => {
+  const result = decideScreenshotStrategy({
+    instrument: 'XAUUSD',
+    price: 105,
+    charts: [{ timeframe: '15M', swingHighs: [110, 108, 106], swingLows: [108, 107, 105.5], recentCandleRanges: [1, 1, 1] }],
+  });
+  assert.equal(result.trade, 'SELL');
+  assert.equal(result.status, 'DIRECTIONAL_ONLY');
+  assert.equal(result.waitRule, 'NO_VISIBLE_TARGET');
+  assert.equal(result.entry, '106.000');
+  assert.equal(result.stopLoss, '107.500');
+  assert.equal(result.tp1, 'N/A');
   assert.equal(result.riskReward, 'N/A');
-  assert.match(result.warnings, /Stop was widened to the minimum safe distance\./);
 });
 
 test('a structure stop already beyond the floor is retained without warning', () => {
