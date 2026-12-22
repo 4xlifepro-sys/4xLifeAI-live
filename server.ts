@@ -10,7 +10,7 @@ import {
   generateReason,
 } from "./server/signal-builder.js";
 import { predictNewsFromCalendar } from "./server/news-prediction.js";
-import { decideForSite, type Evidence } from "./server/strategyDecision.js";
+import { decideScreenshotStrategy } from "./server/chart-analyzer-strategy.js";
 import { CHART_READER_PROMPT, CHART_READER_RESPONSE_SCHEMA, parseChartReaderResponse } from "./server/chart-analyzer-reader.js";
 import multer from "multer";
 import path from "path";
@@ -1287,7 +1287,7 @@ async function startServer() {
     if (!analysis.judgeEvidence || typeof analysis.judgeEvidence !== 'object') {
       return { ok: false, error: 'Signal is missing server validation evidence' };
     }
-    const validated = decideForSite(analysis.judgeEvidence as Evidence);
+    const validated = decideScreenshotStrategy(analysis.judgeEvidence);
     const sameValidatedPrice = (candidate: unknown, actual: unknown) => {
       const candidatePrice = num(candidate);
       const actualPrice = num(actual);
@@ -1299,7 +1299,7 @@ async function startServer() {
       || !sameValidatedPrice(tp1, validated.tp1)
       || (tp2 !== null && !sameValidatedPrice(tp2, validated.tp2))
       || (tp3 !== null && !sameValidatedPrice(tp3, validated.tp3))
-      || isLimitPlan !== (validated.entryType === 'LIMIT')) {
+      || isLimitPlan !== validated.entryType.endsWith('LIMIT')) {
       return { ok: false, error: 'Signal does not match server-validated screenshot levels' };
     }
     if (isLimitPlan && (analysis.limitExpiryCandles !== 8 || !analysis.limitExpiryTimeframe)) {
@@ -2175,7 +2175,7 @@ The fields trade, entryType, entry, stopLoss, tp1, tp2, tp3, riskReward, confide
       }
       if (!readerResponse) throw new Error('Gemini reader returned incomplete JSON after one retry');
 
-      const evidence: Evidence = {
+      const evidence = {
         instrument: readerResponse.instrument,
         price: readerResponse.price,
         charts: readerResponse.charts.map((chart) => ({
@@ -2191,19 +2191,15 @@ The fields trade, entryType, entry, stopLoss, tp1, tp2, tp3, riskReward, confide
         swingLows: chart.swingLows.length,
       }));
       console.info(`[chart-analyzer] reader swing counts: ${redactChartAnalyzerLog(JSON.stringify(swingCounts))}`);
-      const decision = decideForSite(evidence);
+      const decision = decideScreenshotStrategy(evidence);
       analysis = {
         ...decision,
-        entryType: decision.trade === 'WAIT'
-          ? 'WAITING'
-          : decision.entryType === 'LIMIT'
-            ? `${decision.trade} LIMIT`
-            : `IMMEDIATE ${decision.trade}`,
-        status: decision.trade === 'WAIT' ? 'WAITING' : 'PLANNED',
-        limitPlanValidated: decision.trade !== 'WAIT' && decision.entryType === 'LIMIT',
+        entryType: decision.entryType,
+        status: decision.status,
+        limitPlanValidated: decision.trade !== 'WAIT' && decision.entryType.endsWith('LIMIT'),
         judgeEvidence: evidence,
-        limitExpiryCandles: decision.entryType === 'LIMIT' ? 8 : undefined,
-        limitExpiryTimeframe: decision.entryType === 'LIMIT' ? decision.timeframe.split('/').at(-1) : undefined,
+        limitExpiryCandles: decision.entryType.endsWith('LIMIT') ? 8 : undefined,
+        limitExpiryTimeframe: decision.limitExpiryTimeframe || undefined,
         newsHasEvent: false,
         newsEvent: '',
         newsTime: null,
@@ -2265,9 +2261,13 @@ The fields trade, entryType, entry, stopLoss, tp1, tp2, tp3, riskReward, confide
 
       const direction = String(analysis.trade || '').toUpperCase();
       if (direction === 'BUY' || direction === 'SELL') {
-        analysis.status = 'PLANNED';
-        if (analysis.entryType !== 'BUY LIMIT' && analysis.entryType !== 'SELL LIMIT') {
-          analysis.entryType = `IMMEDIATE ${direction}`;
+        if (analysis.status === 'DIRECTIONAL_ONLY') {
+          analysis.entryType = 'DIRECTIONAL ONLY';
+        } else {
+          analysis.status = 'PLANNED';
+          if (analysis.entryType !== 'BUY LIMIT' && analysis.entryType !== 'SELL LIMIT') {
+            analysis.entryType = `IMMEDIATE ${direction}`;
+          }
         }
       } else {
         analysis.trade = 'WAIT';
