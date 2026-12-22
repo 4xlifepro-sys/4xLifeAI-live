@@ -232,14 +232,14 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
     ? lowerChart.lows.filter((level) => level < price).sort((a, b) => b - a)
     : lowerChart.highs.filter((level) => level > price).sort((a, b) => a - b);
   const candidateEntry = localEntryLevels[0];
-  const maxPullbackDistance = typicalRange * 3;
-  if (candidateEntry === undefined || Math.abs(price - candidateEntry) > maxPullbackDistance) {
+  if (candidateEntry === undefined) {
     result.confidence = Math.min(result.confidence, 24);
-    result.waitRule = 'PULLBACK_LEVEL_TOO_FAR';
-    result.warnings = `${result.warnings} Directional bias only: the nearest visible pullback level is too far from the screenshot price for a practical entry.`.trim();
-    result.reasoning = `${result.reasoning} No nearby pullback/bounce entry is visible.`;
+    result.waitRule = 'PULLBACK_LEVEL_UNAVAILABLE';
+    result.warnings = `${result.warnings} No visible entry swing is available on the lower-timeframe chart.`.trim();
+    result.reasoning = `${result.reasoning} No visible pullback/bounce level was found.`;
     return result;
   }
+
 
   const entry = Math.abs(price - candidateEntry) <= typicalRange * 0.25 ? price : candidateEntry;
   const entryType = entry === price ? `IMMEDIATE ${direction}` : `${direction} LIMIT`;

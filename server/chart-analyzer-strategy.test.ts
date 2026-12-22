@@ -139,14 +139,55 @@ test('flat or insufficient swing evidence returns WAIT with no fabricated levels
   assert.equal(result.resistance, '1.07500');
 });
 
-test('a distant pullback level leaves a directional bias without fabricating an entry', () => {
+test('a distant visible pullback with valid target room remains a pending BUY LIMIT', () => {
   const result = decideScreenshotStrategy({
     instrument: 'XAUUSD',
-    price: 4200,
-    charts: [{ timeframe: '4H', swingHighs: [4100, 4150], swingLows: [4000, 4050], recentCandleRanges: [10, 10] }],
+    price: 4130.88,
+    charts: [
+      { timeframe: 'H1', swingHighs: [4095, 4110, 4133.7], swingLows: [4020, 4060, 4085.3], recentCandleRanges: [7, 8, 9] },
+      { timeframe: 'H1', swingHighs: [4096, 4115, 4133.7], swingLows: [4021, 4050, 4085.3], recentCandleRanges: [3.5, 4, 4.5] },
+    ],
+  });
+  assert.equal(result.trade, 'BUY');
+  assert.equal(result.status, 'PLANNED');
+  assert.equal(result.entryType, 'BUY LIMIT');
+  assert.equal(result.screenshotMarketPrice, '4130.880');
+  assert.equal(result.entry, '4085.300');
+  assert.equal(result.stopLoss, '4079.300');
+  assert.equal(result.tp1, '4133.700');
+  assert.equal(result.riskReward, '1:8.07');
+  assert.equal(result.waitRule, 'NONE');
+  assert.equal(result.support, '4085.300');
+  assert.equal(result.resistance, '4133.700');
+  assert.doesNotMatch(`${result.entry} ${result.stopLoss} ${result.tp1}`, /N\/A/);
+});
+
+test('a distant visible pullback remains a pending SELL LIMIT', () => {
+  const result = decideScreenshotStrategy({
+    instrument: 'XAUUSD',
+    price: 4130.88,
+    charts: [
+      { timeframe: 'H1', swingHighs: [4230, 4200, 4180], swingLows: [4200, 4150, 4100], recentCandleRanges: [7, 8, 9] },
+      { timeframe: 'M15', swingHighs: [4220, 4190, 4175], swingLows: [4200, 4150, 4100], recentCandleRanges: [3.5, 4, 4.5] },
+    ],
+  });
+  assert.equal(result.trade, 'SELL');
+  assert.equal(result.status, 'PLANNED');
+  assert.equal(result.entryType, 'SELL LIMIT');
+  assert.equal(result.entry, '4175.000');
+  assert.equal(result.stopLoss, '4181.000');
+  assert.equal(result.tp1, '4100.000');
+  assert.equal(result.riskReward, '1:12.50');
+});
+
+test('a directional chart without a visible retest swing keeps levels unavailable', () => {
+  const result = decideScreenshotStrategy({
+    instrument: 'XAUUSD',
+    price: 4130.88,
+    charts: [{ timeframe: '15M', swingHighs: [4120, 4133, 4140], swingLows: [4131, 4132], recentCandleRanges: [3, 4, 5] }],
   });
   assert.equal(result.trade, 'BUY');
   assert.equal(result.status, 'DIRECTIONAL_ONLY');
   assert.equal(result.entry, 'N/A');
-  assert.match(result.warnings, /pullback level is too far/i);
+  assert.equal(result.waitRule, 'PULLBACK_LEVEL_UNAVAILABLE');
 });

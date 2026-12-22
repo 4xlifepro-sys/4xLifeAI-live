@@ -560,7 +560,7 @@ export default function ChartAnalyzer() {
                 {result.trade.toUpperCase() === 'SELL' && '🔽 Use these prices to SELL'}
                 {result.trade.toUpperCase() === 'WAIT' && '⏸️ Wait for a better setup - do NOT trade now'}
               </p>
-              <p className="text-xs text-slate-500">Entry uses the visible current-price marker from the lowest-timeframe screenshot. Screenshot price: {result.screenshotMarketPrice || 'Unavailable'}.</p>
+              <p className="text-xs text-slate-500">{result.entryType?.endsWith('LIMIT') ? `${result.entryType} is pending and is not active until price reaches the Entry below.` : 'Entry uses the visible current-price marker from the lowest-timeframe screenshot.'} Screenshot price: {result.screenshotMarketPrice || 'Unavailable'}.</p>
 
               {result.trade.toUpperCase() === 'WAIT' && isRealPrice(result.entry) && isRealPrice(result.stopLoss) && isRealPrice(result.tp1) && (
                 <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl p-3 flex items-start gap-2.5">
