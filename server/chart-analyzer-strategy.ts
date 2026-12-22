@@ -29,6 +29,8 @@ export type ScreenshotDecision = {
   tp2: string;
   tp3: string;
   riskReward: string;
+  tp2RiskReward?: string;
+  tp3RiskReward?: string;
   confidence: number;
   reasoning: string;
   warnings: string;
@@ -241,17 +243,35 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
 
   const entry = Math.abs(price - candidateEntry) <= typicalRange * 0.25 ? price : candidateEntry;
   const entryType = entry === price ? `IMMEDIATE ${direction}` : `${direction} LIMIT`;
-  const buffer = typicalRange;
-  const stop = direction === 'BUY' ? candidateEntry - buffer : candidateEntry + buffer;
+  const stopDirection = direction === 'BUY' ? -1 : 1;
+  const structureStop = candidateEntry + stopDirection * typicalRange;
+  const averageRange = lowerChart.ranges.reduce((sum, range) => sum + range / lowerChart.ranges.length, 0);
+  const scale = 10 ** digits;
+  const toTicks = (value: number) => Math.round(Number(value.toFixed(digits)) * scale);
+  const entryTicks = toTicks(entry);
+  const structureStopTicks = toTicks(structureStop);
+  const minimumRiskTicks = 1.5 * averageRange * scale;
+  const floorTicks = Math.ceil(minimumRiskTicks - Number.EPSILON * minimumRiskTicks * 4);
+  const widened = (structureStopTicks - entryTicks) * stopDirection < floorTicks;
+  const stopTicks = widened ? entryTicks + stopDirection * floorTicks : structureStopTicks;
+  const stopWarning = widened ? 'Stop was widened to the minimum safe distance.' : '';
+  if (!Number.isSafeInteger(stopTicks) || stopTicks <= 0 || (stopTicks - entryTicks) * stopDirection <= 0) {
+    result.confidence = Math.min(result.confidence, 25);
+    result.waitRule = 'INVALID_STOP';
+    result.warnings = `${result.warnings} No valid stop price is available at the required distance.`.trim();
+    return result;
+  }
+  if (stopWarning) result.warnings = `${result.warnings} ${stopWarning}`.trim();
   const targetCandidates = direction === 'BUY'
     ? allHighs.filter((level) => level > Math.max(entry, price)).sort((a, b) => a - b)
     : allLows.filter((level) => level < Math.min(entry, price)).sort((a, b) => b - a);
   const targets = targetCandidates.slice(0, 3);
   const target = targets[0];
-  const risk = Math.abs(entry - stop);
-  const reward = target === undefined ? 0 : Math.abs(target - entry);
-  const rr = risk > 0 ? reward / risk : 0;
-  if (target === undefined || rr < 1.5 || (direction === 'BUY' ? stop >= entry : stop <= entry)) {
+  const riskTicks = Math.abs(entryTicks - stopTicks);
+  const targetRatio = (level: number) => (toTicks(level) - entryTicks) * -stopDirection / riskTicks;
+  const formatRatio = (ratio: number) => `1:${ratio.toFixed(2)}`;
+  const rr = target === undefined ? 0 : targetRatio(target);
+  if (target === undefined || rr < 1.5) {
     result.confidence = Math.min(result.confidence, 25);
     result.waitRule = target === undefined ? 'NO_VISIBLE_TARGET' : 'TARGET_RR_BELOW_1_5';
     result.warnings = `${result.warnings} Directional bias only: the nearest visible target does not provide 1.5R from a stop beyond the pullback swing.`.trim();
@@ -263,14 +283,16 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
   result.waitRule = 'NONE';
   result.entryType = entryType;
   result.limitExpiryTimeframe = lowerChart.timeframe;
-  result.entry = entry.toFixed(digits);
-  result.stopLoss = stop.toFixed(digits);
+  result.entry = (entryTicks / scale).toFixed(digits);
+  result.stopLoss = (stopTicks / scale).toFixed(digits);
   result.tp1 = target.toFixed(digits);
   result.tp2 = targets[1] === undefined ? 'N/A' : targets[1].toFixed(digits);
   result.tp3 = targets[2] === undefined ? 'N/A' : targets[2].toFixed(digits);
-  result.riskReward = `1:${rr.toFixed(2)}`;
+  result.riskReward = formatRatio(rr);
+  if (targets[1] !== undefined) result.tp2RiskReward = formatRatio(targetRatio(targets[1]));
+  if (targets[2] !== undefined) result.tp3RiskReward = formatRatio(targetRatio(targets[2]));
   result.confidence = Math.min(80, (aligned ? 35 : 22) + 15 + (rr >= 2 ? 20 : 15) + (entryType.startsWith('IMMEDIATE') ? 10 : 5));
   result.reasoning = `${directionalChart.timeframe} ${directionalChart.bias.toLowerCase()} swing structure. ${direction === 'BUY' ? 'The plan buys a pullback to visible support' : 'The plan sells a bounce to visible resistance'}; the stop is beyond that swing and TP1 is the nearest visible opposing level.`;
-  if (conflict) result.warnings = 'The higher- and lower-timeframe structures conflict; direction follows the higher-timeframe bias and setup strength is reduced.';
+  if (conflict) result.warnings = `The higher- and lower-timeframe structures conflict; direction follows the higher-timeframe bias and setup strength is reduced. ${stopWarning}`.trim();
   return result;
 }

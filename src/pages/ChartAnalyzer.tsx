@@ -57,6 +57,8 @@ interface AnalysisResult {
   tp2: string;
   tp3: string;
   riskReward: string;
+  tp2RiskReward?: string;
+  tp3RiskReward?: string;
   confidence: number;
   reasoning: string;
   warnings: string;
@@ -574,8 +576,8 @@ export default function ChartAnalyzer() {
                   { label: 'Entry (Chart)', value: result.entry, color: 'text-white', bg: 'bg-slate-700/50' },
                   { label: 'Stop Loss', value: result.stopLoss, color: 'text-red-400', bg: 'bg-red-500/10' },
                   { label: 'TP1', value: result.tp1, rr: result.riskReward, color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
-                  { label: 'TP2', value: result.tp2, color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
-                  { label: 'TP3', value: result.tp3, color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
+                  { label: 'TP2', value: result.tp2, rr: result.tp2RiskReward, color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
+                  { label: 'TP3', value: result.tp3, rr: result.tp3RiskReward, color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
                 ].map((level) => (
                   <button
                     key={level.label}
