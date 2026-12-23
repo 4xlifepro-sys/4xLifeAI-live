@@ -36,7 +36,7 @@ test('bullish pullback returns a structure-based BUY LIMIT with visible targets'
   assert.ok(result.confidence <= 80);
 });
 
-test('bearish bounce returns a structure-based SELL LIMIT with correct level ordering', () => {
+test('a gold SELL LIMIT with insufficient room after widening remains unapproved', () => {
   const result = decideScreenshotStrategy({
     instrument: 'XAUUSD',
     price: 105,
@@ -46,17 +46,54 @@ test('bearish bounce returns a structure-based SELL LIMIT with correct level ord
     ],
   });
   assert.equal(result.trade, 'SELL');
-  assert.equal(result.status, 'PLANNED');
-  assert.equal(result.planStatus, 'APPROVED');
+  assert.equal(result.status, 'DIRECTIONAL_ONLY');
+  assert.equal(result.planStatus, 'CANDIDATE');
   assert.equal(result.orderType, 'SELL LIMIT');
   assert.equal(result.entryType, 'SELL LIMIT');
   assert.equal(result.entry, '106.000');
-  assert.equal(result.stopLoss, '108.000');
+  assert.equal(result.stopLoss, '113.000');
   assert.equal(result.tp1, '103.000');
-  assert.equal(result.riskReward, '1:1.50');
-  assert.equal(result.warnings, 'Stop was widened to the minimum safe distance.');
+  assert.equal(result.riskReward, '1:0.43');
+  assert.equal(result.waitRule, 'TARGET_RR_BELOW_1_5');
+  assert.match(result.warnings, /Stop was widened to the minimum safe distance\./);
   assert.equal(result.support, '103.000');
   assert.equal(result.resistance, '106.000');
+});
+
+test('the gold minimum widens a four-point SELL stop to seven and recalculates all ratios', () => {
+  const result = decideScreenshotStrategy({
+    instrument: 'XAUUSD',
+    price: 3580,
+    charts: [
+      { timeframe: 'H1', swingHighs: [3620, 3610], swingLows: [3580, 3570], recentCandleRanges: [4] },
+      { timeframe: 'M15', swingHighs: [3605, 3591], swingLows: [3580, 3575, 3569], recentCandleRanges: [4, 4, 4], priceAction: priceAction('SELL', 3591) },
+    ],
+  });
+  assert.equal(result.planStatus, 'APPROVED');
+  assert.equal(result.orderType, 'SELL LIMIT');
+  assert.equal(result.entry, '3591.000');
+  assert.equal(result.stopLoss, '3598.000');
+  assert.equal(result.riskReward, '1:1.57');
+  assert.equal(result.tp2RiskReward, '1:2.29');
+  assert.equal(result.tp3RiskReward, '1:3.00');
+  assert.match(result.warnings, /Stop was widened to the minimum safe distance\./);
+});
+
+test('the gold minimum widens a four-point BUY stop to seven', () => {
+  const result = decideScreenshotStrategy({
+    instrument: 'XAUUSD',
+    price: 4022,
+    charts: [
+      { timeframe: 'H1', swingHighs: [3990, 4030], swingLows: [3980, 4000], recentCandleRanges: [4] },
+      { timeframe: 'M15', swingHighs: [4028, 4040, 4050], swingLows: [4005, 4016], recentCandleRanges: [4, 4, 4], priceAction: priceAction('BUY', 4016) },
+    ],
+  });
+  assert.equal(result.planStatus, 'APPROVED');
+  assert.equal(result.orderType, 'BUY LIMIT');
+  assert.equal(result.entry, '4016.000');
+  assert.equal(result.stopLoss, '4009.000');
+  assert.equal(result.riskReward, '1:1.71');
+  assert.match(result.warnings, /Stop was widened to the minimum safe distance\./);
 });
 
 test('the gold stop widens from a 3.25-point structure stop to a 7.50-point floor', () => {
@@ -104,13 +141,13 @@ test('the 4591 gold SELL keeps tentative structure levels when TP1 is below 1.5R
   assert.equal(result.waitRule, 'TARGET_RR_BELOW_1_5');
   assert.equal(result.entryType, 'SELL LIMIT');
   assert.equal(result.entry, '4595.000');
-  assert.equal(result.stopLoss, '4601.000');
+  assert.equal(result.stopLoss, '4602.000');
   assert.equal(result.tp1, '4590.000');
   assert.equal(result.tp2, '4580.000');
   assert.equal(result.tp3, '4570.000');
-  assert.equal(result.riskReward, '1:0.83');
-  assert.equal(result.tp2RiskReward, '1:2.50');
-  assert.equal(result.tp3RiskReward, '1:4.17');
+  assert.equal(result.riskReward, '1:0.71');
+  assert.equal(result.tp2RiskReward, '1:2.14');
+  assert.equal(result.tp3RiskReward, '1:3.57');
   assert.equal(result.support, '4590.000');
   assert.equal(result.resistance, '4595.000');
 });
@@ -128,7 +165,7 @@ test('a missing target keeps the real entry and stop but cannot invent TP1', () 
   assert.equal(result.status, 'DIRECTIONAL_ONLY');
   assert.equal(result.waitRule, 'NO_VISIBLE_TARGET');
   assert.equal(result.entry, '106.000');
-  assert.equal(result.stopLoss, '107.500');
+  assert.equal(result.stopLoss, '113.000');
   assert.equal(result.tp1, 'N/A');
   assert.equal(result.riskReward, 'N/A');
 });
@@ -200,7 +237,7 @@ test('flat or insufficient swing evidence returns WAIT with no fabricated levels
   assert.equal(result.resistance, '1.07500');
 });
 
-test('a distant visible pullback with valid target room remains a pending BUY LIMIT', () => {
+test('a distant gold BUY LIMIT is not approved when the wider stop leaves insufficient target room', () => {
   const result = decideScreenshotStrategy({
     instrument: 'XAUUSD',
     price: 4130.88,
@@ -210,14 +247,15 @@ test('a distant visible pullback with valid target room remains a pending BUY LI
     ],
   });
   assert.equal(result.trade, 'BUY');
-  assert.equal(result.status, 'PLANNED');
+  assert.equal(result.status, 'DIRECTIONAL_ONLY');
+  assert.equal(result.planStatus, 'CANDIDATE');
   assert.equal(result.entryType, 'BUY LIMIT');
   assert.equal(result.screenshotMarketPrice, '4130.880');
   assert.equal(result.entry, '4085.300');
-  assert.equal(result.stopLoss, '4079.300');
+  assert.equal(result.stopLoss, '4078.300');
   assert.equal(result.tp1, '4095.000');
-  assert.equal(result.riskReward, '1:1.62');
-  assert.equal(result.waitRule, 'NONE');
+  assert.equal(result.riskReward, '1:1.39');
+  assert.equal(result.waitRule, 'TARGET_RR_BELOW_1_5');
   assert.equal(result.support, '4085.300');
   assert.equal(result.resistance, '4133.700');
   assert.doesNotMatch(`${result.entry} ${result.stopLoss} ${result.tp1}`, /N\/A/);
@@ -236,9 +274,9 @@ test('a distant visible pullback remains a pending SELL LIMIT', () => {
   assert.equal(result.status, 'PLANNED');
   assert.equal(result.entryType, 'SELL LIMIT');
   assert.equal(result.entry, '4175.000');
-  assert.equal(result.stopLoss, '4181.000');
+  assert.equal(result.stopLoss, '4182.000');
   assert.equal(result.tp1, '4150.000');
-  assert.equal(result.riskReward, '1:4.17');
+  assert.equal(result.riskReward, '1:3.57');
 });
 
 test('a directional chart without a visible retest swing keeps levels unavailable', () => {
@@ -364,11 +402,11 @@ test('an unconfirmed SELL LIMIT retains tentative visible levels without approva
   assert.equal(result.status, 'DIRECTIONAL_ONLY');
   assert.equal(result.waitRule, 'PULLBACK_EVIDENCE_UNCLEAR');
   assert.equal(result.entry, '106.000');
-  assert.equal(result.stopLoss, '108.000');
+  assert.equal(result.stopLoss, '113.000');
   assert.equal(result.tp1, '103.000');
   assert.equal(result.tp2, '100.000');
   assert.equal(result.tp3, '95.000');
-  assert.equal(result.riskReward, '1:1.50');
+  assert.equal(result.riskReward, '1:0.43');
   assert.equal(createAnalysisProof({ instrument: 'XAUUSD', price: 105, charts: [
     { timeframe: 'H1', swingHighs: [110, 105], swingLows: [108, 103], recentCandleRanges: [1] },
     { timeframe: 'M15', swingHighs: [110, 106, 102, 99], swingLows: [108, 103, 100, 95], recentCandleRanges: [1, 2, 1], priceAction: { ...priceAction('SELL', 106), rejection: 'UNKNOWN' } },
@@ -396,7 +434,7 @@ test('a candidate does not invent targets when none are visible', () => {
     ],
   });
   assert.equal(result.planStatus, 'CANDIDATE');
-  assert.equal(result.stopLoss, '107.500');
+  assert.equal(result.stopLoss, '113.000');
   assert.equal(result.tp1, 'N/A');
   assert.equal(result.tp2, 'N/A');
   assert.equal(result.tp3, 'N/A');

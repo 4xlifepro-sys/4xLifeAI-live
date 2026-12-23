@@ -326,7 +326,7 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
   const averageRange = lowerChart.ranges.reduce((sum, range) => sum + range / lowerChart.ranges.length, 0);
   const scale = 10 ** digits;
   const toTicks = (value: number) => Math.round(Number(value.toFixed(digits)) * scale);
-  const minimumRiskTicks = 1.5 * averageRange * scale;
+  const minimumRiskTicks = Math.max(1.5 * averageRange, instrument === 'XAUUSD' ? 7 : 0) * scale;
   const floorTicks = Math.ceil(minimumRiskTicks - Number.EPSILON * minimumRiskTicks * 4);
   for (const attempt of attempts) {
     const entryTicks = toTicks(attempt.entry);
