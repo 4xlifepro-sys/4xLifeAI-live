@@ -1,3 +1,27 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import type { SignalOrderType } from '../src/lib/signalOrderType.js';
+
+function usableAnalysisProofSecret(value: unknown): string | null {
+  const secret = String(value || '').replace(/^['"]|['"]$/g, '').trim();
+  return secret.length >= 32 ? secret : null;
+}
+
+function analysisProofSecret(): string | null {
+  return usableAnalysisProofSecret(process.env.SUPABASE_SERVICE_ROLE_KEY);
+}
+
+export function createAnalysisProof(evidence: ScreenshotEvidence, userId: string, secret = analysisProofSecret()): string | null {
+  const usableSecret = usableAnalysisProofSecret(secret);
+  if (!usableSecret || !userId || decideScreenshotStrategy(evidence).planStatus !== 'APPROVED') return null;
+  return createHmac('sha256', usableSecret).update(JSON.stringify([userId, evidence])).digest('hex');
+}
+
+export function verifyAnalysisProof(evidence: ScreenshotEvidence, userId: string, proof: unknown, secret = analysisProofSecret()): boolean {
+  if (!secret || typeof proof !== 'string' || !/^[0-9a-f]{64}$/.test(proof)) return false;
+  const expected = createAnalysisProof(evidence, userId, secret);
+  return expected !== null && timingSafeEqual(Buffer.from(proof, 'hex'), Buffer.from(expected, 'hex'));
+}
+
 export type ScreenshotChartEvidence = {
   timeframe?: unknown;
   swingHighs?: unknown;
@@ -21,6 +45,8 @@ export type ScreenshotDecision = {
   resistance: string;
   trade: 'BUY' | 'SELL' | 'WAIT';
   status: 'PLANNED' | 'DIRECTIONAL_ONLY' | 'WAITING';
+  planStatus: 'CANDIDATE' | 'APPROVED' | null;
+  orderType: SignalOrderType | null;
   entryType: string;
   triggerPrice: string;
   entry: string;
@@ -128,6 +154,8 @@ function makeBase(instrument: string, price: number | null, timeframe: string): 
     resistance: 'N/A',
     trade: 'WAIT',
     status: 'WAITING',
+    planStatus: null,
+    orderType: null,
     entryType: 'WAITING',
     triggerPrice: '',
     entry: 'N/A',
@@ -266,78 +294,93 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
   const confirmations = [action.rejection, action.stabilization, action.momentum];
   const supportiveCount = confirmations.filter((value) => value === directionWord).length;
   const opposingCount = confirmations.filter((value) => value === oppositeWord).length;
-  if (action.pullback !== expectedPullback || supportiveCount === 0 || supportiveCount <= opposingCount) {
-    result.waitRule = 'PULLBACK_EVIDENCE_UNCLEAR';
-    result.confidence = Math.min(result.confidence, 24);
-    result.warnings = 'The pullback or continuation evidence is not clear enough to approve an order.';
-    return result;
-  }
   const relevantSwings = direction === 'BUY' ? lowerChart.lows : lowerChart.highs;
   const candidateEntry = action.retestLevel;
   const validRetest = candidateEntry !== null && relevantSwings.some((level) => level.toFixed(digits) === candidateEntry.toFixed(digits))
     && (direction === 'BUY' ? candidateEntry < price : candidateEntry > price);
-  if (!validRetest || candidateEntry === null) {
+  const limitType: SignalOrderType = direction === 'BUY' ? 'BUY LIMIT' : 'SELL LIMIT';
+  const immediateStructure = relevantSwings
+    .filter((level) => direction === 'BUY' ? level < price : level > price)
+    .sort((first, second) => direction === 'BUY' ? second - first : first - second)[0];
+  if (validRetest && candidateEntry !== null) {
+    result.planStatus = 'CANDIDATE';
+    result.orderType = limitType;
+    result.entryType = limitType;
+    result.entry = candidateEntry.toFixed(digits);
+  }
+  const pullbackVisible = action.pullback === expectedPullback;
+  const supported = pullbackVisible && supportiveCount > 0 && supportiveCount > opposingCount;
+  const immediateConfirmed = supported && action.latestCandle === 'CLOSED' && immediateStructure !== undefined
+    && Math.abs(price - immediateStructure) <= typicalRange * 0.25;
+  const pendingSupported = supported && validRetest && candidateEntry !== null;
+  if (!immediateConfirmed && !pendingSupported) {
     result.confidence = Math.min(result.confidence, 24);
-    result.waitRule = 'PULLBACK_LEVEL_UNAVAILABLE';
-    result.warnings = 'No reliable structural pullback entry was identified on the M15 chart.';
-    result.reasoning = `${result.reasoning} No validated pullback/bounce level was found.`;
+    result.waitRule = supported ? 'PULLBACK_LEVEL_UNAVAILABLE' : 'PULLBACK_EVIDENCE_UNCLEAR';
+    result.warnings = supported
+      ? 'No reliable immediate entry or structural pullback entry was identified on the M15 chart.'
+      : 'The pullback or continuation evidence is not clear enough to approve an order.';
     return result;
   }
 
-  const immediate = Math.abs(price - candidateEntry) <= typicalRange * 0.25 && action.latestCandle === 'CLOSED';
-  const entry = immediate ? price : candidateEntry;
-  const entryType = immediate ? `IMMEDIATE ${direction}` : `${direction} LIMIT`;
+  const attempts = [
+    ...(immediateConfirmed ? [{ entry: price, structure: immediateStructure, entryType: `IMMEDIATE ${direction}`, orderType: direction }] : []),
+    ...(pendingSupported ? [{ entry: candidateEntry as number, structure: candidateEntry as number, entryType: limitType, orderType: limitType }] : []),
+  ];
   const stopDirection = direction === 'BUY' ? -1 : 1;
-  const structureStop = candidateEntry + stopDirection * typicalRange;
   const averageRange = lowerChart.ranges.reduce((sum, range) => sum + range / lowerChart.ranges.length, 0);
   const scale = 10 ** digits;
   const toTicks = (value: number) => Math.round(Number(value.toFixed(digits)) * scale);
-  const entryTicks = toTicks(entry);
-  const structureStopTicks = toTicks(structureStop);
   const minimumRiskTicks = 1.5 * averageRange * scale;
   const floorTicks = Math.ceil(minimumRiskTicks - Number.EPSILON * minimumRiskTicks * 4);
-  const widened = (structureStopTicks - entryTicks) * stopDirection < floorTicks;
-  const stopTicks = widened ? entryTicks + stopDirection * floorTicks : structureStopTicks;
-  const stopWarning = widened ? 'Stop was widened to the minimum safe distance.' : '';
-  if (!Number.isSafeInteger(stopTicks) || stopTicks <= 0 || (stopTicks - entryTicks) * stopDirection <= 0) {
-    result.confidence = Math.min(result.confidence, 25);
-    result.waitRule = 'INVALID_STOP';
-    result.warnings = `${result.warnings} No valid stop price is available at the required distance.`.trim();
-    return result;
-  }
-  if (stopWarning) result.warnings = `${result.warnings} ${stopWarning}`.trim();
-  const targetCandidates = direction === 'BUY'
-    ? allHighs.filter((level) => level > entry).sort((a, b) => a - b)
-    : allLows.filter((level) => level < entry).sort((a, b) => b - a);
-  const targets = targetCandidates.slice(0, 3);
-  const target = targets[0];
-  const riskTicks = Math.abs(entryTicks - stopTicks);
-  const targetRatio = (level: number) => (toTicks(level) - entryTicks) * -stopDirection / riskTicks;
-  const formatRatio = (ratio: number) => `1:${ratio.toFixed(2)}`;
-  const rr = target === undefined ? 0 : targetRatio(target);
-  result.entryType = entryType;
-  result.limitExpiryTimeframe = lowerChart.timeframe;
-  result.entry = (entryTicks / scale).toFixed(digits);
-  result.stopLoss = (stopTicks / scale).toFixed(digits);
-  result.tp1 = target === undefined ? 'N/A' : target.toFixed(digits);
-  result.tp2 = targets[1] === undefined ? 'N/A' : targets[1].toFixed(digits);
-  result.tp3 = targets[2] === undefined ? 'N/A' : targets[2].toFixed(digits);
-  result.riskReward = target === undefined ? 'N/A' : formatRatio(rr);
-  if (targets[1] !== undefined) result.tp2RiskReward = formatRatio(targetRatio(targets[1]));
-  if (targets[2] !== undefined) result.tp3RiskReward = formatRatio(targetRatio(targets[2]));
-  if (target === undefined || rr < 1.5) {
-    result.confidence = Math.min(result.confidence, 25);
-    result.waitRule = target === undefined ? 'NO_VISIBLE_TARGET' : 'TARGET_RR_BELOW_1_5';
-    result.warnings = `${result.warnings} Directional bias only: the nearest visible target does not provide 1.5R from a stop beyond the pullback swing. Do not publish or execute this plan.`.trim();
-    result.reasoning = `${result.reasoning} The displayed structure levels are tentative; no executable plan was approved and no nearer obstacle was skipped.`;
-    return result;
-  }
+  for (const attempt of attempts) {
+    const entryTicks = toTicks(attempt.entry);
+    const structureStopTicks = toTicks(attempt.structure + stopDirection * typicalRange);
+    const widened = (structureStopTicks - entryTicks) * stopDirection < floorTicks;
+    const stopTicks = widened ? entryTicks + stopDirection * floorTicks : structureStopTicks;
+    const stopWarning = widened ? 'Stop was widened to the minimum safe distance.' : '';
+    if (!Number.isSafeInteger(stopTicks) || stopTicks <= 0 || (stopTicks - entryTicks) * stopDirection <= 0) {
+      result.confidence = Math.min(result.confidence, 25);
+      result.waitRule = 'INVALID_STOP';
+      result.warnings = 'No valid stop price is available at the required distance.';
+      continue;
+    }
+    const targetCandidates = direction === 'BUY'
+      ? allHighs.filter((level) => level > attempt.entry).sort((a, b) => a - b)
+      : allLows.filter((level) => level < attempt.entry).sort((a, b) => b - a);
+    const targets = targetCandidates.slice(0, 3);
+    const target = targets[0];
+    const riskTicks = Math.abs(entryTicks - stopTicks);
+    const targetRatio = (level: number) => (toTicks(level) - entryTicks) * -stopDirection / riskTicks;
+    const formatRatio = (ratio: number) => `1:${ratio.toFixed(2)}`;
+    const rr = target === undefined ? 0 : targetRatio(target);
+    result.entryType = attempt.entryType;
+    result.orderType = attempt.orderType;
+    result.planStatus = attempt.orderType === limitType ? 'CANDIDATE' : null;
+    result.limitExpiryTimeframe = lowerChart.timeframe;
+    result.entry = (entryTicks / scale).toFixed(digits);
+    result.stopLoss = (stopTicks / scale).toFixed(digits);
+    result.tp1 = target === undefined ? 'N/A' : target.toFixed(digits);
+    result.tp2 = targets[1] === undefined ? 'N/A' : targets[1].toFixed(digits);
+    result.tp3 = targets[2] === undefined ? 'N/A' : targets[2].toFixed(digits);
+    result.riskReward = target === undefined ? 'N/A' : formatRatio(rr);
+    result.tp2RiskReward = targets[1] === undefined ? undefined : formatRatio(targetRatio(targets[1]));
+    result.tp3RiskReward = targets[2] === undefined ? undefined : formatRatio(targetRatio(targets[2]));
+    if (target === undefined || rr < 1.5) {
+      result.confidence = Math.min(result.confidence, 25);
+      result.waitRule = target === undefined ? 'NO_VISIBLE_TARGET' : 'TARGET_RR_BELOW_1_5';
+      result.warnings = `${stopWarning} Directional bias only: the nearest visible target does not provide 1.5R from a stop beyond the pullback swing. Do not publish or execute this plan.`.trim();
+      result.reasoning = `${directionalChart.timeframe} swing structure is ${directionalChart.bias.toLowerCase()}; the displayed structure levels are tentative and not approved.`;
+      continue;
+    }
 
-  result.status = 'PLANNED';
-  result.waitRule = 'NONE';
-  const evidenceCount = supportiveCount - opposingCount;
-  result.confidence = Math.min(80, 35 + evidenceCount * 5 + (rr >= 2 ? 15 : 10) + (action.latestCandle === 'CLOSED' ? 5 : 0));
-  result.reasoning = `${directionalChart.timeframe} ${directionalChart.bias.toLowerCase()} swing structure. ${direction === 'BUY' ? 'The plan buys a pullback to visible support' : 'The plan sells a bounce to visible resistance'}; the stop is beyond that swing and TP1 is the nearest visible opposing level.`;
-  if (conflict) result.warnings = `The higher- and lower-timeframe structures conflict; direction follows the higher-timeframe bias and setup strength is reduced. ${stopWarning}`.trim();
+    result.status = 'PLANNED';
+    result.planStatus = 'APPROVED';
+    result.waitRule = 'NONE';
+    const evidenceCount = supportiveCount - opposingCount;
+    result.confidence = Math.min(80, 35 + evidenceCount * 5 + (rr >= 2 ? 15 : 10) + (action.latestCandle === 'CLOSED' ? 5 : 0));
+    result.reasoning = `${directionalChart.timeframe} ${directionalChart.bias.toLowerCase()} swing structure. ${attempt.orderType === limitType ? (direction === 'BUY' ? 'The plan buys a pullback to visible support' : 'The plan sells a bounce to visible resistance') : (direction === 'BUY' ? 'The plan buys near the visible current price' : 'The plan sells near the visible current price')}; the stop is beyond a visible swing and TP1 is the nearest visible opposing level.`;
+    result.warnings = conflict ? `The higher- and lower-timeframe structures conflict; direction follows the higher-timeframe bias and setup strength is reduced. ${stopWarning}`.trim() : stopWarning;
+    return result;
+  }
   return result;
 }

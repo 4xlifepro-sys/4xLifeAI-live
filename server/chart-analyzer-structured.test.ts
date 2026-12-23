@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { signalOrderType } from '../src/lib/signalOrderType.js';
+import { signalOrderType, signalPlanStatus } from '../src/lib/signalOrderType.js';
 import { parseChartReaderResponse } from './chart-analyzer-reader.js';
 
 const action = { pullback: 'DOWN', retestLevel: 100, rejection: 'BULLISH', stabilization: 'UNKNOWN', momentum: 'NONE', latestCandle: 'FORMING', uncertainty: '' };
@@ -19,6 +19,9 @@ test('all four order types survive storage metadata without guessing old records
   assert.equal(signalOrderType('SELL', 'SELL immediate entry; reason'), 'SELL');
   assert.equal(signalOrderType('BUY', 'BUY LIMIT planned, not active until price reaches entry; expiry 8 candles.'), 'BUY LIMIT');
   assert.equal(signalOrderType('SELL', 'SELL LIMIT planned, not active until price reaches entry; expiry 8 candles.'), 'SELL LIMIT');
+  assert.equal(signalOrderType('BUY', '[ANALYZER_APPROVED] BUY LIMIT planned, not active until price reaches entry; expiry 8 15M candles.'), 'BUY LIMIT');
+  assert.equal(signalPlanStatus('[ANALYZER_APPROVED] BUY LIMIT planned, not active until price reaches entry;'), 'APPROVED');
+  assert.equal(signalPlanStatus('BUY LIMIT planned, not active until price reaches entry;'), null);
   assert.equal(signalOrderType('BUY', 'an old signal'), null);
   assert.equal(signalOrderType('SELL', 'BUY LIMIT planned, not active until price reaches entry; expiry 8 candles.'), null);
 });

@@ -236,7 +236,7 @@ export default function Dashboard() {
         entry: Number(s.entry_price || s.entry || 0),
         sl: Number(s.sl || 0),
         tp1: Number(s.tp1 || 0),
-        status: s.status === 'PENDING_APPROVAL' ? 'PENDING — NOT ACTIVE' : String(s.status || (s.is_active === false ? 'CLOSED' : 'LIVE')),
+        status: s.status === 'PENDING_APPROVAL' ? `${s.planStatus === 'APPROVED' ? 'APPROVED — ' : ''}PENDING — NOT ACTIVE` : String(s.status || (s.is_active === false ? 'CLOSED' : 'LIVE')),
         isActive: s.is_active !== false,
         openedAgo: daysAgo(s.created_at || s.timestamp || ''),
       }));

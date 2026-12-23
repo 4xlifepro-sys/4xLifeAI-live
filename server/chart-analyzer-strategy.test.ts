@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { decideScreenshotStrategy } from './chart-analyzer-strategy.js';
+import { createAnalysisProof, decideScreenshotStrategy, verifyAnalysisProof } from './chart-analyzer-strategy.js';
 
 function priceAction(direction: 'BUY' | 'SELL', retestLevel: number, latestCandle = 'CLOSED') {
   return { pullback: direction === 'BUY' ? 'DOWN' : 'UP', retestLevel, rejection: direction === 'BUY' ? 'BULLISH' : 'BEARISH', stabilization: 'UNKNOWN', momentum: 'UNKNOWN', latestCandle, uncertainty: '' };
@@ -19,6 +19,8 @@ test('bullish pullback returns a structure-based BUY LIMIT with visible targets'
   const result = decideScreenshotStrategy(bullishEvidence);
   assert.equal(result.trade, 'BUY');
   assert.equal(result.status, 'PLANNED');
+  assert.equal(result.planStatus, 'APPROVED');
+  assert.equal(result.orderType, 'BUY LIMIT');
   assert.equal(result.entryType, 'BUY LIMIT');
   assert.equal(result.entry, '104.00000');
   assert.equal(result.stopLoss, '102.00000');
@@ -45,6 +47,8 @@ test('bearish bounce returns a structure-based SELL LIMIT with correct level ord
   });
   assert.equal(result.trade, 'SELL');
   assert.equal(result.status, 'PLANNED');
+  assert.equal(result.planStatus, 'APPROVED');
+  assert.equal(result.orderType, 'SELL LIMIT');
   assert.equal(result.entryType, 'SELL LIMIT');
   assert.equal(result.entry, '106.000');
   assert.equal(result.stopLoss, '108.000');
@@ -255,6 +259,8 @@ test('a closed bullish continuation can produce an immediate BUY', () => {
     charts: [{ ...bullishEvidence.charts[0], swingHighs: [100, 108] }, { ...bullishEvidence.charts[1], swingHighs: [99, 102, 108, 110, 112] }],
   });
   assert.equal(result.status, 'PLANNED');
+  assert.equal(result.planStatus, 'APPROVED');
+  assert.equal(result.orderType, 'BUY');
   assert.equal(result.entryType, 'IMMEDIATE BUY');
   assert.ok(result.confidence <= 80);
 });
@@ -268,7 +274,55 @@ test('a closed bearish continuation can produce an immediate SELL', () => {
     ],
   });
   assert.equal(result.status, 'PLANNED');
+  assert.equal(result.planStatus, 'APPROVED');
+  assert.equal(result.orderType, 'SELL');
   assert.equal(result.entryType, 'IMMEDIATE SELL');
+});
+
+test('an immediate BUY does not require a pending retest level', () => {
+  const result = decideScreenshotStrategy({
+    ...bullishEvidence,
+    price: 104.2,
+    charts: [{ ...bullishEvidence.charts[0], swingHighs: [100, 109] }, { ...bullishEvidence.charts[1], swingHighs: [102, 108, 113], priceAction: { ...priceAction('BUY', 104, 'CLOSED'), retestLevel: null } }],
+  });
+  assert.equal(result.planStatus, 'APPROVED');
+  assert.equal(result.orderType, 'BUY');
+});
+
+test('approved evidence proof is stable across instances and bound to evidence and user', () => {
+  const sharedSecret = 'test-only-shared-analysis-proof-secret';
+  const proof = createAnalysisProof(bullishEvidence, 'admin-1', sharedSecret);
+  assert.ok(proof);
+  assert.equal(verifyAnalysisProof(bullishEvidence, 'admin-1', proof, sharedSecret), true);
+  assert.equal(verifyAnalysisProof(bullishEvidence, 'admin-1', proof, 'test-only-other-shared-analysis-proof-key'), false);
+  assert.equal(verifyAnalysisProof(bullishEvidence, 'admin-2', proof, sharedSecret), false);
+  const candidate = {
+    ...bullishEvidence,
+    charts: [bullishEvidence.charts[0], { ...bullishEvidence.charts[1], priceAction: { ...priceAction('BUY', 104), rejection: 'NONE' } }],
+  };
+  assert.equal(createAnalysisProof(candidate, 'admin-1', sharedSecret), null);
+  assert.equal(verifyAnalysisProof(candidate, 'admin-1', proof, sharedSecret), false);
+  assert.equal(verifyAnalysisProof(bullishEvidence, 'admin-1', 'invalid', sharedSecret), false);
+  assert.equal(createAnalysisProof(bullishEvidence, 'admin-1', 'short'), null);
+});
+
+test('a pending entry is independently approved when immediate risk reward fails', () => {
+  const result = decideScreenshotStrategy({ ...bullishEvidence, price: 104.2 });
+  assert.equal(result.status, 'PLANNED');
+  assert.equal(result.planStatus, 'APPROVED');
+  assert.equal(result.orderType, 'BUY LIMIT');
+  assert.equal(result.entry, '104.00000');
+  assert.equal(result.riskReward, '1:1.50');
+});
+
+test('a pending entry can be approved without a closed immediate-entry candle', () => {
+  const result = decideScreenshotStrategy({
+    ...bullishEvidence,
+    price: 104.2,
+    charts: [bullishEvidence.charts[0], { ...bullishEvidence.charts[1], priceAction: { ...priceAction('BUY', 104), latestCandle: 'FORMING' } }],
+  });
+  assert.equal(result.planStatus, 'APPROVED');
+  assert.equal(result.orderType, 'BUY LIMIT');
 });
 
 test('a forming candle cannot be treated as a confirmed immediate entry', () => {
@@ -285,6 +339,8 @@ test('a structural entry must be supported by visible continuation evidence', ()
     charts: [bullishEvidence.charts[0], { ...bullishEvidence.charts[1], priceAction: { ...priceAction('BUY', 104), rejection: 'NONE' } }],
   });
   assert.equal(result.status, 'DIRECTIONAL_ONLY');
+  assert.equal(result.planStatus, 'CANDIDATE');
+  assert.equal(result.orderType, 'BUY LIMIT');
   assert.equal(result.waitRule, 'PULLBACK_EVIDENCE_UNCLEAR');
 });
 

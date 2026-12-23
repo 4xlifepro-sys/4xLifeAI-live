@@ -188,7 +188,7 @@ export default function Trades() {
                              t.result === 'LOSS' ? 'bg-red-500/10 text-red-400' :
                              'bg-[#8A95A5]/10 text-[#8A95A5]'
                          )}>
-                            {isPending ? 'PENDING — NOT ACTIVE' : t.result || 'CLOSED'}
+                            {isPending ? `${t.planStatus === 'APPROVED' ? 'APPROVED — ' : ''}PENDING — NOT ACTIVE` : t.result || 'CLOSED'}
                          </span>
                        </td>
                        <td className={cn("py-3 text-right font-mono text-xs", pips > 0 ? "text-green-400" : (pips < 0 ? "text-red-400" : "text-[#8A95A5]"))}>

@@ -86,6 +86,7 @@ interface NewsPrediction {
 
 interface HistorySignal {
   orderType?: string | null;
+  planStatus?: 'APPROVED' | null;
   id: string;
   pair: string;
   direction: 'BUY' | 'SELL';
@@ -1146,7 +1147,7 @@ export default function SignalBuilder() {
                     ))}
                   </td>
                   <td className="px-4 py-3 text-[#F5A524] font-mono">{s.auto_confidence}/100</td>
-                  <td className="px-4 py-3 text-[#8A95A5]">{s.status === 'PENDING_APPROVAL' ? 'PENDING — NOT ACTIVE' : s.status}</td>
+                  <td className="px-4 py-3 text-[#8A95A5]">{s.status === 'PENDING_APPROVAL' ? `${s.planStatus === 'APPROVED' ? 'APPROVED — ' : ''}PENDING — NOT ACTIVE` : s.status}</td>
                   <td className="px-4 py-3 text-[#5D6B80] text-xs">{new Date(s.created_at).toLocaleString()}</td>
                 </tr>
               ))}

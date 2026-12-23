@@ -10,8 +10,8 @@ import {
   generateReason,
 } from "./server/signal-builder.js";
 import { predictNewsFromCalendar } from "./server/news-prediction.js";
-import { decideScreenshotStrategy } from "./server/chart-analyzer-strategy.js";
-import { signalOrderType } from "./src/lib/signalOrderType.js";
+import { createAnalysisProof, decideScreenshotStrategy, verifyAnalysisProof } from "./server/chart-analyzer-strategy.js";
+import { signalOrderType, signalPlanStatus } from "./src/lib/signalOrderType.js";
 import { CHART_READER_PROMPT, CHART_READER_RESPONSE_SCHEMA, parseChartReaderResponse } from "./server/chart-analyzer-reader.js";
 import multer from "multer";
 import path from "path";
@@ -805,6 +805,7 @@ async function startServer() {
            opened_at: d.created_at,
            entry: d.entry_price,
            orderType: signalOrderType(d.direction, d.reason),
+           planStatus: signalPlanStatus(d.reason),
         }));
         openTrades = allTrades.filter((t: any) => t.status !== 'PENDING_APPROVAL' && t.is_active);
         closedTrades = allTrades.filter((t: any) => t.status !== 'PENDING_APPROVAL' && !t.is_active && t.result);
@@ -1155,6 +1156,7 @@ async function startServer() {
         pair: d.pair,
         direction: d.direction,
         orderType: signalOrderType(d.direction, d.reason),
+        planStatus: signalPlanStatus(d.reason),
         entry: d.entry_price,
         entry_price: d.entry_price,
         sl: d.is_active ? d.sl : d.original_sl ?? d.sl,
@@ -1219,6 +1221,7 @@ async function startServer() {
         pair: d.pair,
         direction: d.direction,
         orderType: signalOrderType(d.direction, d.reason),
+        planStatus: signalPlanStatus(d.reason),
         entry: d.entry_price,
         entry_price: d.entry_price,
         sl: d.is_active ? d.sl : d.original_sl ?? d.sl,
@@ -1267,12 +1270,12 @@ async function startServer() {
     return aliases[normalized] || normalized;
   }
 
-  async function publishManualSignal(analysis: any, pair: string): Promise<{ ok: boolean; error?: string; signal?: any }> {
+  async function publishManualSignal(analysis: any, pair: string, userId: string): Promise<{ ok: boolean; error?: string; signal?: any }> {
     if (!supabase) return { ok: false, error: 'Supabase not available' };
 
     const trade = String(analysis.trade || '').toUpperCase();
-    if (analysis.status !== 'PLANNED') {
-      return { ok: false, error: 'Directional bias is not an approved signal' };
+    if (analysis.status !== 'PLANNED' || analysis.planStatus !== 'APPROVED') {
+      return { ok: false, error: 'Directional bias or candidate is not an approved signal' };
     }
     const entryType = String(analysis.entryType || '').toUpperCase();
     const isLimitPlan = analysis.status === 'PLANNED' && analysis.limitPlanValidated === true
@@ -1287,7 +1290,6 @@ async function startServer() {
     const tp1 = num(analysis.tp1);
     const tp2 = num(analysis.tp2);
     const tp3 = num(analysis.tp3);
-    const confidence = Math.min(80, Math.max(0, Number(analysis.confidence) || 0));
 
     if (entry === null || sl === null || tp1 === null) {
       return { ok: false, error: 'Missing required price levels' };
@@ -1296,13 +1298,19 @@ async function startServer() {
       return { ok: false, error: 'Signal is missing server validation evidence' };
     }
     const validated = decideScreenshotStrategy(analysis.judgeEvidence);
+    const confidence = validated.confidence;
+    if (!verifyAnalysisProof(analysis.judgeEvidence, userId, analysis.analysisProof)
+      || normalizePair(validated.instrument) !== pair) {
+      return { ok: false, error: 'Analysis validation expired or does not match this instrument. Analyze the screenshots again.' };
+    }
     const sameValidatedPrice = (candidate: unknown, actual: unknown) => {
       const candidatePrice = num(candidate);
       const actualPrice = num(actual);
       return candidatePrice !== null && actualPrice !== null && Math.abs(candidatePrice - actualPrice) <= 1e-8;
     };
-    if (validated.status !== 'PLANNED' || analysis.status !== validated.status
-      || validated.trade !== direction
+    if (validated.status !== 'PLANNED' || validated.planStatus !== 'APPROVED'
+      || analysis.status !== validated.status || analysis.planStatus !== validated.planStatus
+      || analysis.orderType !== validated.orderType || entryType !== validated.entryType || validated.trade !== direction
       || !sameValidatedPrice(entry, validated.entry)
       || !sameValidatedPrice(sl, validated.stopLoss)
       || !sameValidatedPrice(tp1, validated.tp1)
@@ -1311,7 +1319,7 @@ async function startServer() {
       || isLimitPlan !== validated.entryType.endsWith('LIMIT')) {
       return { ok: false, error: 'Signal does not match server-validated screenshot levels' };
     }
-    if (isLimitPlan && (analysis.limitExpiryCandles !== 8 || !analysis.limitExpiryTimeframe)) {
+    if (isLimitPlan && (analysis.limitExpiryCandles !== 8 || analysis.limitExpiryTimeframe !== validated.limitExpiryTimeframe)) {
       return { ok: false, error: 'Limit plan failed server validation' };
     }
 
@@ -1379,7 +1387,7 @@ async function startServer() {
       news_prediction: hasFutureNews ? String(analysis.newsPrediction || 'NEUTRAL').toUpperCase() : null,
       news_probability: hasFutureNews ? Math.max(50, Math.min(75, Number(analysis.newsProbability) || 50)) : null,
       news_reason: hasFutureNews ? String(analysis.newsReason || '') : null,
-      reason: `${isLimitPlan ? `${entryType} planned, not active until price reaches entry; expiry ${analysis.limitExpiryLabel || '8 entry-timeframe candles'}. ` : `${direction} immediate entry; `}${analysis.reasoning || 'Manual screenshot signal'}${hasFutureNews ? ` NEWS: ${analysis.newsEvent} — ${analysis.newsPrediction || 'NEUTRAL'} ${analysis.newsProbability || 50}% — ${analysis.newsReason || ''}` : ''}`,
+      reason: `[ANALYZER_APPROVED] ${isLimitPlan ? `${entryType} planned, not active until price reaches entry; expiry 8 ${validated.limitExpiryTimeframe} candles. ` : `${direction} immediate entry; `}${analysis.reasoning || 'Manual screenshot signal'}${hasFutureNews ? ` NEWS: ${analysis.newsEvent} — ${analysis.newsPrediction || 'NEUTRAL'} ${analysis.newsProbability || 50}% — ${analysis.newsReason || ''}` : ''}`,
     };
 
     let { error: insertError } = await supabase.from('signals').insert([signalPayload]);
@@ -2206,8 +2214,9 @@ The fields trade, entryType, entry, stopLoss, tp1, tp2, tp3, riskReward, confide
         ...decision,
         entryType: decision.entryType,
         status: decision.status,
-        limitPlanValidated: decision.status === 'PLANNED' && decision.trade !== 'WAIT' && decision.entryType.endsWith('LIMIT'),
+        limitPlanValidated: decision.planStatus === 'APPROVED' && decision.status === 'PLANNED' && decision.trade !== 'WAIT' && decision.entryType.endsWith('LIMIT'),
         judgeEvidence: evidence,
+        analysisProof: decision.planStatus === 'APPROVED' ? createAnalysisProof(evidence, String((req as any).chartAnalyzerUser?.id || '')) : null,
         limitExpiryCandles: decision.entryType.endsWith('LIMIT') ? 8 : undefined,
         limitExpiryTimeframe: decision.limitExpiryTimeframe || undefined,
         newsHasEvent: false,
@@ -2268,23 +2277,6 @@ The fields trade, entryType, entry, stopLoss, tp1, tp2, tp3, riskReward, confide
         };
         console.warn(`[chart-analyzer] WAIT rule: ${redactChartAnalyzerLog(JSON.stringify(waitDiagnostics))}`);
       }
-
-      const direction = String(analysis.trade || '').toUpperCase();
-      if (direction === 'BUY' || direction === 'SELL') {
-        if (analysis.status === 'DIRECTIONAL_ONLY') {
-          analysis.entryType = 'DIRECTIONAL ONLY';
-        } else {
-          analysis.status = 'PLANNED';
-          if (analysis.entryType !== 'BUY LIMIT' && analysis.entryType !== 'SELL LIMIT') {
-            analysis.entryType = `IMMEDIATE ${direction}`;
-          }
-        }
-      } else {
-        analysis.trade = 'WAIT';
-        analysis.entryType = 'WAITING';
-        analysis.status = 'WAITING';
-      }
-
 
       await (req as any).chartAnalyzerCommitUsage?.(true);
       return res.json({ success: true, analysis, usage: (req as any).chartAnalyzerUsage });
@@ -2352,7 +2344,7 @@ The fields trade, entryType, entry, stopLoss, tp1, tp2, tp3, riskReward, confide
         return res.status(400).json({ error: 'Plain WAIT results cannot be published' });
       }
 
-      const result = await publishManualSignal(analysis, finalPair);
+      const result = await publishManualSignal(analysis, finalPair, String((req as any).user?.id || ''));
       if (!result.ok) return res.status(400).json({ error: result.error });
       res.json({ success: true, signal: result.signal });
     } catch (e: any) {
@@ -2441,7 +2433,7 @@ The fields trade, entryType, entry, stopLoss, tp1, tp2, tp3, riskReward, confide
     try {
       const result = await listAdminSignals(200);
       if (!result.ok) return res.status(500).json({ error: result.error });
-      res.json({ success: true, signals: result.signals.map((signal: any) => ({ ...signal, orderType: signalOrderType(signal.direction, signal.reason) })) });
+      res.json({ success: true, signals: result.signals.map((signal: any) => ({ ...signal, orderType: signalOrderType(signal.direction, signal.reason), planStatus: signalPlanStatus(signal.reason) })) });
     } catch (e: any) {
       console.error('[signal-builder/history] error:', e);
       res.status(500).json({ error: e.message || 'Failed to load history' });
