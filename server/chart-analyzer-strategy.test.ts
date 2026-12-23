@@ -375,3 +375,66 @@ test('H1 and M15 are both required even when one screenshot is readable', () => 
   assert.equal(result.status, 'DIRECTIONAL_ONLY');
   assert.equal(result.waitRule, 'H1_M15_REQUIRED');
 });
+
+test('mixed H1 LH plus HL with a bullish M15 pullback can approve a BUY LIMIT', () => {
+  const result = decideScreenshotStrategy({
+    ...bullishEvidence,
+    charts: [
+      { timeframe: '1H', swingHighs: [110, 108], swingLows: [98, 99], recentCandleRanges: [1, 1] },
+      { timeframe: '15M', swingHighs: [99, 102, 107], swingLows: [95, 100, 103, 104], recentCandleRanges: [1, 1, 1], priceAction: priceAction('BUY', 104) },
+    ],
+  });
+  assert.equal(result.tfStatus, 'CONFLICT');
+  assert.equal(result.trade, 'BUY');
+  assert.equal(result.status, 'PLANNED');
+  assert.equal(result.planStatus, 'APPROVED');
+  assert.equal(result.orderType, 'BUY LIMIT');
+  assert.ok(Number(result.riskReward.split(':')[1]) >= 1.5);
+  assert.match(result.warnings, /H1 structure is mixed/i);
+  assert.ok(result.confidence <= 55);
+});
+
+test('a bullish H1 can evaluate a bearish M15 pullback as a pending BUY', () => {
+  const result = decideScreenshotStrategy({
+    ...bullishEvidence,
+    price: 105,
+    charts: [
+      { timeframe: '1H', swingHighs: [100, 110], swingLows: [95, 100], recentCandleRanges: [1, 1] },
+      { timeframe: '15M', swingHighs: [113, 111, 109], swingLows: [106, 104, 102], recentCandleRanges: [1, 1, 1], priceAction: priceAction('BUY', 104) },
+    ],
+  });
+  assert.equal(result.trade, 'BUY');
+  assert.equal(result.orderType, 'BUY LIMIT');
+  assert.equal(result.planStatus, 'APPROVED');
+  assert.match(result.warnings, /evaluate the H1 direction using M15 pullback evidence/i);
+});
+
+test('a bearish H1 can evaluate a bullish M15 pullback as a pending SELL', () => {
+  const result = decideScreenshotStrategy({
+    instrument: 'EURUSD',
+    price: 105,
+    charts: [
+      { timeframe: '1H', swingHighs: [110, 108], swingLows: [103, 101], recentCandleRanges: [1, 1] },
+      { timeframe: '15M', swingHighs: [102, 104, 106], swingLows: [95, 100, 102], recentCandleRanges: [1, 1, 1], priceAction: priceAction('SELL', 106) },
+    ],
+  });
+  assert.equal(result.trade, 'SELL');
+  assert.equal(result.orderType, 'SELL LIMIT');
+  assert.equal(result.planStatus, 'APPROVED');
+  assert.ok(Number(result.riskReward.split(':')[1]) >= 1.5);
+});
+
+test('mixed H1 without identifiable M15 direction does not invent a trade', () => {
+  const result = decideScreenshotStrategy({
+    instrument: 'XAUUSD',
+    price: 3606.98,
+    charts: [
+      { timeframe: '1H', swingHighs: [3615, 3609], swingLows: [3590, 3593], recentCandleRanges: [3, 4] },
+      { timeframe: '15M', swingHighs: [3608, 3607], swingLows: [3591, 3592], recentCandleRanges: [1, 1] },
+    ],
+  });
+  assert.equal(result.trade, 'WAIT');
+  assert.equal(result.status, 'WAITING');
+  assert.equal(result.entry, 'N/A');
+  assert.ok(result.waitRule === 'STRUCTURE_UNCLEAR' || result.waitRule === 'PULLBACK_EVIDENCE_UNCLEAR');
+});

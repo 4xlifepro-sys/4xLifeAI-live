@@ -227,11 +227,16 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
   const lowerBias = lower?.bias ?? 'RANGE';
   const twoDistinctTimeframes = charts.length === 2 && charts[0].minutes !== null && charts[1].minutes !== null && charts[0].minutes !== charts[1].minutes;
   const aligned = twoDistinctTimeframes && higherBias !== 'RANGE' && higherBias === lowerBias;
-  const conflict = twoDistinctTimeframes && higherBias !== 'RANGE' && lowerBias !== 'RANGE' && higherBias !== lowerBias;
+  const conflict = twoDistinctTimeframes && (higherBias === 'RANGE' || lowerBias === 'RANGE' || higherBias !== lowerBias);
   const tfStatus: ScreenshotDecision['tfStatus'] = aligned ? 'ALIGNED' : conflict ? 'CONFLICT' : 'SINGLE';
   const tfNote = twoDistinctTimeframes
     ? `${higher.timeframe} is ${higherBias.toLowerCase()}, ${lower.timeframe} is ${lowerBias.toLowerCase()}.`
     : '';
+  const contextWarning = higherBias === 'RANGE'
+    ? 'H1 structure is mixed; M15 provides the provisional direction, so setup strength is reduced.'
+    : conflict
+      ? 'H1 and M15 structures differ; evaluate the H1 direction using M15 pullback evidence.'
+      : '';
   const result: ScreenshotDecision = {
     ...base,
     trend: biasWord,
@@ -243,7 +248,7 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
     entryType: 'DIRECTIONAL ONLY',
     confidence: conflict ? 16 : aligned ? 30 : 22,
     reasoning: `${directionalChart.timeframe} swing structure is ${directionalChart.bias.toLowerCase()}; the directional bias is ${direction}. ${tfNote}`.trim(),
-    warnings: conflict ? 'The chart structures differ; the higher timeframe provides context and setup strength is reduced.' : '',
+    warnings: contextWarning,
     tfStatus,
     tfNote,
   };
@@ -262,13 +267,6 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
     result.reasoning = `${result.reasoning} Setup not approved.`;
     return result;
   }
-  if (higher.bias === 'RANGE') {
-    result.waitRule = 'H1_TREND_UNCLEAR';
-    result.confidence = Math.min(result.confidence, 20);
-    result.warnings = 'The H1 trend is not clear enough to approve a pullback setup.';
-    return result;
-  }
-
   if (price === null) {
     result.confidence = Math.min(result.confidence, 12);
     result.waitRule = 'PRICE_UNREADABLE';
@@ -316,9 +314,7 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
   if (!immediateConfirmed && !pendingSupported) {
     result.confidence = Math.min(result.confidence, 24);
     result.waitRule = supported ? 'PULLBACK_LEVEL_UNAVAILABLE' : 'PULLBACK_EVIDENCE_UNCLEAR';
-    result.warnings = supported
-      ? 'No reliable immediate entry or structural pullback entry was identified on the M15 chart.'
-      : 'The pullback or continuation evidence is not clear enough to approve an order.';
+    result.warnings = `${contextWarning} ${supported ? 'No reliable immediate entry or structural pullback entry was identified on the M15 chart.' : 'The pullback or continuation evidence is not clear enough to approve an order.'}`.trim();
     return result;
   }
 
@@ -341,7 +337,7 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
     if (!Number.isSafeInteger(stopTicks) || stopTicks <= 0 || (stopTicks - entryTicks) * stopDirection <= 0) {
       result.confidence = Math.min(result.confidence, 25);
       result.waitRule = 'INVALID_STOP';
-      result.warnings = 'No valid stop price is available at the required distance.';
+      result.warnings = `${contextWarning} No valid stop price is available at the required distance.`.trim();
       continue;
     }
     const targetCandidates = direction === 'BUY'
@@ -368,7 +364,7 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
     if (target === undefined || rr < 1.5) {
       result.confidence = Math.min(result.confidence, 25);
       result.waitRule = target === undefined ? 'NO_VISIBLE_TARGET' : 'TARGET_RR_BELOW_1_5';
-      result.warnings = `${stopWarning} Directional bias only: the nearest visible target does not provide 1.5R from a stop beyond the pullback swing. Do not publish or execute this plan.`.trim();
+      result.warnings = `${contextWarning} ${stopWarning} Directional bias only: the nearest visible target does not provide 1.5R from a stop beyond the pullback swing. Do not publish or execute this plan.`.trim();
       result.reasoning = `${directionalChart.timeframe} swing structure is ${directionalChart.bias.toLowerCase()}; the displayed structure levels are tentative and not approved.`;
       continue;
     }
@@ -377,9 +373,9 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
     result.planStatus = 'APPROVED';
     result.waitRule = 'NONE';
     const evidenceCount = supportiveCount - opposingCount;
-    result.confidence = Math.min(80, 35 + evidenceCount * 5 + (rr >= 2 ? 15 : 10) + (action.latestCandle === 'CLOSED' ? 5 : 0));
-    result.reasoning = `${directionalChart.timeframe} ${directionalChart.bias.toLowerCase()} swing structure. ${attempt.orderType === limitType ? (direction === 'BUY' ? 'The plan buys a pullback to visible support' : 'The plan sells a bounce to visible resistance') : (direction === 'BUY' ? 'The plan buys near the visible current price' : 'The plan sells near the visible current price')}; the stop is beyond a visible swing and TP1 is the nearest visible opposing level.`;
-    result.warnings = conflict ? `The higher- and lower-timeframe structures conflict; direction follows the higher-timeframe bias and setup strength is reduced. ${stopWarning}`.trim() : stopWarning;
+    result.confidence = Math.min(contextWarning ? 55 : 80, 35 + evidenceCount * 5 + (rr >= 2 ? 15 : 10) + (action.latestCandle === 'CLOSED' ? 5 : 0));
+    result.reasoning = `${directionalChart.timeframe} ${directionalChart.bias.toLowerCase()} swing structure. ${attempt.orderType === limitType ? (direction === 'BUY' ? 'The plan buys a pullback to visible support' : 'The plan sells a bounce to visible resistance') : (direction === 'BUY' ? 'The plan buys near the visible current price' : 'The plan sells near the visible current price')}; the stop is beyond a visible swing and TP1 is the nearest visible opposing level. ${contextWarning}`.trim();
+    result.warnings = `${contextWarning} ${stopWarning}`.trim();
     return result;
   }
   return result;
