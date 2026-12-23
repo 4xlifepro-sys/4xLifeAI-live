@@ -474,6 +474,78 @@ test('H1 and M15 are both required even when one screenshot is readable', () => 
   assert.equal(result.waitRule, 'H1_M15_REQUIRED');
 });
 
+test('the logged XAUUSD chart keeps its broader bearish H1 bias during an M15 bounce', () => {
+  const result = decideScreenshotStrategy({
+    instrument: 'XAUUSD',
+    price: 3606.98,
+    charts: [
+      { timeframe: '1h', swingHighs: [3850.5, 3745.2, 3728.1, 3712.4, 3679.5, 3615.3, 3602.1], swingLows: [3630.1, 3621.5, 3641.8, 3625.3, 3585, 3566.2, 3586.4], recentCandleRanges: [12.5, 8.2, 15.4, 9.1, 11.3, 14.2, 10.5, 13.1, 9.8, 16.2], priceAction: { pullback: 'UP', retestLevel: 3585, rejection: 'NONE', stabilization: 'BULLISH', momentum: 'BULLISH', latestCandle: 'FORMING', uncertainty: '' } },
+      { timeframe: '15', swingHighs: [3628.5, 3621, 3612.4, 3604.2, 3613.5], swingLows: [3572, 3594.1, 3582.5, 3588.1], recentCandleRanges: [6.2, 8.4, 5.1, 7.3, 9.2, 4.8, 6.5], priceAction: { pullback: 'UP', retestLevel: 3588.1, rejection: 'NONE', stabilization: 'BULLISH', momentum: 'BULLISH', latestCandle: 'FORMING', uncertainty: '' } },
+    ],
+  });
+  assert.equal(result.trend, 'Bearish');
+  assert.equal(result.trade, 'SELL');
+  assert.equal(result.tfStatus, 'CONFLICT');
+  assert.match(result.marketStructure, /1H: LH \+ HL; broader bearish/);
+  assert.notEqual(result.planStatus, 'APPROVED');
+  assert.equal(result.orderType, null);
+});
+
+test('broader bullish H1 swings remain bullish during a bearish M15 pullback', () => {
+  const result = decideScreenshotStrategy({
+    instrument: 'EURUSD',
+    price: 105,
+    charts: [
+      { timeframe: '1H', swingHighs: [90, 95, 100, 105, 104], swingLows: [80, 85, 90, 95, 100], recentCandleRanges: [1] },
+      { timeframe: '15M', swingHighs: [113, 111, 109], swingLows: [106, 104, 102], recentCandleRanges: [1, 1, 1], priceAction: priceAction('BUY', 104) },
+    ],
+  });
+  assert.equal(result.trend, 'Bullish');
+  assert.equal(result.trade, 'BUY');
+  assert.match(result.marketStructure, /broader bullish/);
+});
+
+test('balanced broader H1 swings remain mixed rather than forcing a direction', () => {
+  const result = decideScreenshotStrategy({
+    ...bullishEvidence,
+    charts: [
+      { timeframe: '1H', swingHighs: [110, 108, 106, 104, 102], swingLows: [90, 92, 94, 96, 98], recentCandleRanges: [1] },
+      bullishEvidence.charts[1],
+    ],
+  });
+  assert.equal(result.trade, 'BUY');
+  assert.equal(result.tfStatus, 'CONFLICT');
+  assert.match(result.warnings, /H1 structure is mixed/);
+  assert.doesNotMatch(result.marketStructure, /broader bearish|broader bullish/);
+});
+
+test('opposing H1 high and low trends remain mixed despite unequal swing counts', () => {
+  const result = decideScreenshotStrategy({
+    ...bullishEvidence,
+    charts: [
+      { timeframe: '1H', swingHighs: [120, 118, 116, 114, 112, 110, 108], swingLows: [90, 92, 94, 96], recentCandleRanges: [1] },
+      bullishEvidence.charts[1],
+    ],
+  });
+  assert.equal(result.trade, 'BUY');
+  assert.equal(result.tfStatus, 'CONFLICT');
+  assert.match(result.warnings, /H1 structure is mixed/);
+  assert.doesNotMatch(result.marketStructure, /broader bearish|broader bullish/);
+});
+
+test('a confirmed recent bullish H1 structure is not overwritten by older declining swings', () => {
+  const result = decideScreenshotStrategy({
+    ...bullishEvidence,
+    charts: [
+      { timeframe: '1H', swingHighs: [120, 115, 110, 105, 107], swingLows: [100, 95, 90, 85, 87], recentCandleRanges: [1] },
+      bullishEvidence.charts[1],
+    ],
+  });
+  assert.equal(result.trend, 'Bullish');
+  assert.equal(result.tfStatus, 'ALIGNED');
+  assert.doesNotMatch(result.marketStructure, /broader bearish/);
+});
+
 test('mixed H1 LH plus HL with a bullish M15 pullback can approve a BUY LIMIT', () => {
   const result = decideScreenshotStrategy({
     ...bullishEvidence,

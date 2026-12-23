@@ -124,6 +124,29 @@ function biasFromSwings(highs: number[], lows: number[]): Bias {
   return 'RANGE';
 }
 
+function broaderBiasFromSwings(highs: number[], lows: number[]): Bias {
+  const changes = (values: number[]) => {
+    const recent = values.slice(-7);
+    return recent.slice(1).map((value, index) => Math.sign(value - recent[index])).filter((change) => change !== 0);
+  };
+  const highChanges = changes(highs);
+  const lowChanges = changes(lows);
+  if (highChanges.length < 3 || lowChanges.length < 3) return 'RANGE';
+  const dominant = (values: number[]) => {
+    const upward = values.filter((change) => change > 0).length;
+    if (upward / values.length >= 2 / 3) return 1;
+    if ((values.length - upward) / values.length >= 2 / 3) return -1;
+    return 0;
+  };
+  if (dominant(highChanges) * dominant(lowChanges) === -1) return 'RANGE';
+  const allChanges = [...highChanges, ...lowChanges];
+  const upward = allChanges.filter((change) => change > 0).length;
+  const downward = allChanges.length - upward;
+  if (upward / allChanges.length >= 2 / 3) return 'BULLISH';
+  if (downward / allChanges.length >= 2 / 3) return 'BEARISH';
+  return 'RANGE';
+}
+
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   if (!sorted.length) return 0;
@@ -184,13 +207,15 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
     const tf = normalizedTimeframe(chart.timeframe);
     const highs = [...new Set(numberList(chart.swingHighs))];
     const lows = [...new Set(numberList(chart.swingLows))];
+    const recentBias = biasFromSwings(highs, lows);
+    const bias = tf.minutes === 60 && recentBias === 'RANGE' ? broaderBiasFromSwings(highs, lows) : recentBias;
     return {
       timeframe: tf.label || 'Unclear',
       minutes: tf.minutes,
       highs,
       lows,
       ranges: numberList(chart.recentCandleRanges),
-      bias: biasFromSwings(highs, lows),
+      bias,
       priceAction: readPriceAction(chart.priceAction),
     };
   });
@@ -211,7 +236,9 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
   const structureNote = charts.map((chart) => {
     const highPattern = chart.highs.length >= 2 ? chart.highs.at(-1)! > chart.highs.at(-2)! ? 'HH' : chart.highs.at(-1)! < chart.highs.at(-2)! ? 'LH' : 'EQH' : '?H';
     const lowPattern = chart.lows.length >= 2 ? chart.lows.at(-1)! > chart.lows.at(-2)! ? 'HL' : chart.lows.at(-1)! < chart.lows.at(-2)! ? 'LL' : 'EQL' : '?L';
-    return `${chart.timeframe}: ${highPattern} + ${lowPattern}`;
+    const broader = chart.minutes === 60 && chart.bias !== 'RANGE' && biasFromSwings(chart.highs, chart.lows) === 'RANGE'
+      ? `; broader ${chart.bias.toLowerCase()}` : '';
+    return `${chart.timeframe}: ${highPattern} + ${lowPattern}${broader}`;
   }).join('; ');
   const directionalChart = higher?.bias !== 'RANGE' ? higher : lower?.bias !== 'RANGE' ? lower : null;
   if (!directionalChart) {
