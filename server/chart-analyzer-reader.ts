@@ -2,7 +2,7 @@ import { Type, type Schema } from '@google/genai';
 
 export const CHART_READER_PROMPT = `GEMINI PROMPT: THE READER
 Gemini only READS the screenshots and reports numbers.
-The server (strategyDecision.ts) makes every trading decision.
+The server makes every trading decision.
 Settings: temperature 0, response mime type application/json, full-resolution images (do not shrink or heavily compress).
 
 You are a chart READER for TradingView, MT4 and MT5 screenshots.
@@ -44,6 +44,15 @@ The newest candle is still forming, so do not count it as a confirmed swing.
 STEP 5. CANDLE SIZES
 For each chart return recentCandleRanges: the high minus the low of the LAST 20 candles, in price units, ordered oldest to newest. Estimate from the axis. Every value must be positive.
 
+STEP 6. PRICE ACTION EVIDENCE
+For each chart add priceAction with these fields:
+- pullback: DOWN, UP, NONE or UNKNOWN, describing the recent move against the preceding swing trend.
+- retestLevel: an actually visible swing price involved in that pullback, or null if unclear. Do not pick a level simply because it is nearest.
+- rejection, stabilization, momentum: BULLISH, BEARISH, NONE or UNKNOWN, describing visible price action independently. Consider candle bodies, wicks, strength, structural reactions, break and continuation, and pullback stabilization. If a signal cannot be judged, use UNKNOWN.
+- latestCandle: CLOSED, FORMING or UNKNOWN. Do not describe a forming candle as confirmed.
+- uncertainty: a short description of unclear chart evidence, or an empty string.
+Only report what is visually supported; do not invent or infer exact candle values or an order.
+
 RULES
 - Never invent numbers. Never copy the numbers in the example below.
 - If a value cannot be read: null for price or timeframe, and [] for lists.
@@ -59,13 +68,15 @@ OUTPUT SHAPE (example of the shape only, the numbers are NOT real):
       "timeframe": "H1",
       "swingHighs": [1250.10, 1244.80, 1241.30, 1238.00, 1236.40],
       "swingLows": [1205.20, 1210.75, 1214.60, 1219.10, 1222.50],
-      "recentCandleRanges": [9.5, 7.2, 8.8, 6.1, 10.4, 7.7, 8.0, 6.9, 9.1, 7.3, 8.6, 7.0, 9.9, 6.5, 8.2, 7.4, 8.9, 6.8, 9.3, 7.6]
+      "recentCandleRanges": [9.5, 7.2, 8.8, 6.1, 10.4, 7.7, 8.0, 6.9, 9.1, 7.3, 8.6, 7.0, 9.9, 6.5, 8.2, 7.4, 8.9, 6.8, 9.3, 7.6],
+      "priceAction": {"pullback":"UNKNOWN", "retestLevel":null, "rejection":"UNKNOWN", "stabilization":"UNKNOWN", "momentum":"UNKNOWN", "latestCandle":"UNKNOWN", "uncertainty":""}
     },
     {
       "timeframe": "M15",
       "swingHighs": [],
       "swingLows": [],
-      "recentCandleRanges": []
+      "recentCandleRanges": [],
+      "priceAction": {"pullback":"UNKNOWN", "retestLevel":null, "rejection":"UNKNOWN", "stabilization":"UNKNOWN", "momentum":"UNKNOWN", "latestCandle":"UNKNOWN", "uncertainty":""}
     }
   ],
   "notes": "short note about anything hard to read, or empty"
@@ -87,8 +98,21 @@ export const CHART_READER_RESPONSE_SCHEMA: Schema = {
           swingHighs: { type: Type.ARRAY, items: { type: Type.NUMBER } },
           swingLows: { type: Type.ARRAY, items: { type: Type.NUMBER } },
           recentCandleRanges: { type: Type.ARRAY, items: { type: Type.NUMBER } },
+          priceAction: {
+            type: Type.OBJECT,
+            properties: {
+              pullback: { type: Type.STRING, enum: ['DOWN', 'UP', 'NONE', 'UNKNOWN'] },
+              retestLevel: { type: Type.NUMBER, nullable: true },
+              rejection: { type: Type.STRING, enum: ['BULLISH', 'BEARISH', 'NONE', 'UNKNOWN'] },
+              stabilization: { type: Type.STRING, enum: ['BULLISH', 'BEARISH', 'NONE', 'UNKNOWN'] },
+              momentum: { type: Type.STRING, enum: ['BULLISH', 'BEARISH', 'NONE', 'UNKNOWN'] },
+              latestCandle: { type: Type.STRING, enum: ['CLOSED', 'FORMING', 'UNKNOWN'] },
+              uncertainty: { type: Type.STRING },
+            },
+            required: ['pullback', 'retestLevel', 'rejection', 'stabilization', 'momentum', 'latestCandle', 'uncertainty'],
+          },
         },
-        required: ['timeframe', 'swingHighs', 'swingLows', 'recentCandleRanges'],
+        required: ['timeframe', 'swingHighs', 'swingLows', 'recentCandleRanges', 'priceAction'],
       },
     },
     notes: { type: Type.STRING },
@@ -104,6 +128,15 @@ export type ChartReaderResponse = {
     swingHighs: number[];
     swingLows: number[];
     recentCandleRanges: number[];
+    priceAction: {
+      pullback: 'DOWN' | 'UP' | 'NONE' | 'UNKNOWN';
+      retestLevel: number | null;
+      rejection: 'BULLISH' | 'BEARISH' | 'NONE' | 'UNKNOWN';
+      stabilization: 'BULLISH' | 'BEARISH' | 'NONE' | 'UNKNOWN';
+      momentum: 'BULLISH' | 'BEARISH' | 'NONE' | 'UNKNOWN';
+      latestCandle: 'CLOSED' | 'FORMING' | 'UNKNOWN';
+      uncertainty: string;
+    };
   }>;
   notes?: string;
 };
@@ -129,7 +162,13 @@ export function parseChartReaderResponse(raw: string, expectedChartCount: number
       chart && (typeof chart.timeframe === 'string' || chart.timeframe === null)
       && Array.isArray(chart.swingHighs) && chart.swingHighs.every((item) => typeof item === 'number' && Number.isFinite(item))
       && Array.isArray(chart.swingLows) && chart.swingLows.every((item) => typeof item === 'number' && Number.isFinite(item))
-      && Array.isArray(chart.recentCandleRanges) && chart.recentCandleRanges.every((item) => typeof item === 'number' && Number.isFinite(item)),
+      && Array.isArray(chart.recentCandleRanges) && chart.recentCandleRanges.every((item) => typeof item === 'number' && Number.isFinite(item))
+      && chart.priceAction && typeof chart.priceAction === 'object'
+      && ['DOWN', 'UP', 'NONE', 'UNKNOWN'].includes(String((chart.priceAction as Record<string, unknown>).pullback))
+      && ((chart.priceAction as Record<string, unknown>).retestLevel === null || (typeof (chart.priceAction as Record<string, unknown>).retestLevel === 'number' && Number.isFinite((chart.priceAction as Record<string, unknown>).retestLevel)))
+      && ['rejection', 'stabilization', 'momentum'].every((key) => ['BULLISH', 'BEARISH', 'NONE', 'UNKNOWN'].includes(String((chart.priceAction as Record<string, unknown>)[key])))
+      && ['CLOSED', 'FORMING', 'UNKNOWN'].includes(String((chart.priceAction as Record<string, unknown>).latestCandle))
+      && typeof (chart.priceAction as Record<string, unknown>).uncertainty === 'string',
     );
     if (!complete) continue;
     return {

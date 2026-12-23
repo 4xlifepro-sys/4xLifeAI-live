@@ -45,6 +45,7 @@ export default function Trades() {
   }
 
   const { openTrades, closedTrades, tradeStats, telemetry } = data;
+  const historyTrades = [...(data.pendingTrades || []), ...closedTrades].slice(0, 50);
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6 w-full">
@@ -114,7 +115,7 @@ export default function Trades() {
                           <td className="py-3 font-medium">{t.pair}</td>
                           <td className="py-3">
                             <span className={cn("px-2 py-1 rounded text-xs font-bold", t.direction === 'LONG' || t.direction === 'BUY' ? 'bg-green-500/10 text-green-400' : 'bg-red-500/10 text-red-400')}>
-                               {(t.direction === 'LONG' || t.direction === 'BUY') ? 'BUY' : 'SELL'}
+                               {t.orderType || `${(t.direction === 'LONG' || t.direction === 'BUY') ? 'BUY' : 'SELL'} — order type unknown`}
                             </span>
                           </td>
                           <td className="py-3 font-mono text-xs">{t.entry}</td>
@@ -160,7 +161,8 @@ export default function Trades() {
                  </tr>
                </thead>
                <tbody className="divide-y divide-[#202735]">
-                  {closedTrades.slice(0, 50).map((t: any) => {
+                  {historyTrades.map((t: any) => {
+                   const isPending = t.status === 'PENDING_APPROVAL';
                     const isLong = t.direction === 'LONG' || t.direction === 'BUY';
                     const isWin = t.result === 'WIN' || t.result === 'PARTIAL WIN';
                     const isBreakeven = t.result === 'BREAKEVEN';
@@ -171,12 +173,12 @@ export default function Trades() {
                        <td className="py-3 font-medium">{t.pair}</td>
                        <td className="py-3">
                          <span className={cn("px-2 py-1 rounded text-xs font-bold", isLong ? 'bg-green-500/10 text-green-400' : 'bg-red-500/10 text-red-400')}>
-                            {isLong ? 'BUY' : 'SELL'}
+                            {t.orderType || `${isLong ? 'BUY' : 'SELL'} — order type unknown`}
                          </span>
                        </td>
                        <td className="py-3 font-mono text-xs">{t.entry}</td>
                        <td className="py-3 font-mono text-xs text-right">
-                          {t.result === 'LOSS' ? t.sl : (t.result === 'BREAKEVEN' ? t.entry : (t.tp3_hit_at ? t.tp3 : (t.tp2_hit_at ? t.tp2 : (t.tp1_hit_at ? t.tp1 : 'N/A'))))}
+                          {isPending ? '—' : t.result === 'LOSS' ? t.sl : (t.result === 'BREAKEVEN' ? t.entry : (t.tp3_hit_at ? t.tp3 : (t.tp2_hit_at ? t.tp2 : (t.tp1_hit_at ? t.tp1 : 'N/A'))))}
                        </td>
                        <td className="py-3 text-center">
                          <span className={cn("px-2 py-1 rounded text-xs font-bold", 
@@ -186,21 +188,21 @@ export default function Trades() {
                              t.result === 'LOSS' ? 'bg-red-500/10 text-red-400' :
                              'bg-[#8A95A5]/10 text-[#8A95A5]'
                          )}>
-                            {t.result || 'CLOSED'}
+                            {isPending ? 'PENDING — NOT ACTIVE' : t.result || 'CLOSED'}
                          </span>
                        </td>
                        <td className={cn("py-3 text-right font-mono text-xs", pips > 0 ? "text-green-400" : (pips < 0 ? "text-red-400" : "text-[#8A95A5]"))}>
-                          {pips > 0 ? '+' : ''}{pips.toFixed(1)}
+                          {isPending ? '—' : `${pips > 0 ? '+' : ''}${pips.toFixed(1)}`}
                        </td>
                        <td className="py-3 text-right text-[#8A95A5] font-mono text-xs">
-                          {formatDuration(new Date(t.opened_at || t.timestamp || t.created_at).getTime(), new Date(t.closed_at || t.opened_at || t.timestamp).getTime())}
+                          {isPending ? '—' : formatDuration(new Date(t.opened_at || t.timestamp || t.created_at).getTime(), new Date(t.closed_at || t.opened_at || t.timestamp).getTime())}
                        </td>
                        <td className="py-3 text-right text-[#8A95A5] font-mono text-xs">
-                          {new Date(t.closed_at || t.opened_at || t.timestamp).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                          {isPending ? '—' : new Date(t.closed_at || t.opened_at || t.timestamp).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
                        </td>
                     </tr>
                   )})}
-                  {closedTrades.length === 0 && (
+                  {historyTrades.length === 0 && (
                      <tr><td colSpan={7} className="py-8 text-center text-[#5D6B80]">No trade history available</td></tr>
                   )}
                </tbody>

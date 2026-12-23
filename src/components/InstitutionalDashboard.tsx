@@ -43,6 +43,7 @@ interface ActiveSignal {
   id?: string;
   pair: string;
   direction: "LONG" | "SHORT";
+  orderType?: string | null;
   entry: number;
   sl: number;
   tp1: number;
@@ -69,6 +70,7 @@ interface ActiveSignal {
 interface ClosedSignal {
   pair: string;
   direction: "LONG" | "SHORT";
+  orderType?: string | null;
   entry: number;
   exit: number;
   result: "win" | "loss" | "breakeven" | "invalid" | "cancelled";
@@ -80,6 +82,7 @@ interface RecentSignal {
   id: string;
   pair: string;
   direction: "LONG" | "SHORT";
+  orderType?: string | null;
   entry: number;
   sl: number;
   tp1: number;
@@ -462,7 +465,7 @@ export default function Dashboard({ data }: { data?: DashboardData }) {
               {d.recentSignals.map((signal) => (
                 <div className="x4-published__row" key={signal.id || `${signal.pair}-${signal.openedAgo}`}>
                   <span className="x4-table__pair">{signal.pair}</span>
-                  <span className={`x4-dir ${signal.direction === "LONG" ? "long" : "short"}`}>{signal.direction}</span>
+                  <span className={`x4-dir ${signal.direction === "LONG" ? "long" : "short"}`}>{signal.orderType || `${signal.direction} — order type unknown`}</span>
                   <span>{fmtPrice(signal.entry)}</span>
                   <span>{fmtPrice(signal.sl)}</span>
                   <span>{fmtPrice(signal.tp1)}</span>
@@ -529,7 +532,7 @@ export default function Dashboard({ data }: { data?: DashboardData }) {
             {d.history.map((h, i) => (
               <div className="x4-table__row" key={i}>
                 <span className="x4-table__pair">{h.pair}</span>
-                <span className={`x4-dir ${h.direction === "LONG" ? "long" : "short"}`}>{h.direction}</span>
+                <span className={`x4-dir ${h.direction === "LONG" ? "long" : "short"}`}>{h.orderType || `${h.direction} — order type unknown`}</span>
                 <span>{fmtPrice(h.entry)}</span>
                 <span>{fmtPrice(h.exit)}</span>
                 <span className={`x4-result x4-result--${h.result}`}>
@@ -731,7 +734,7 @@ function ActiveSignalCard({ s }: { s: ActiveSignal }) {
     <div className="x4-signal">
       <div className="x4-signal__top">
         <span className="x4-signal__pair">{s.pair}</span>
-        <span className={`x4-dir ${s.direction === "LONG" ? "long" : "short"}`}>{s.direction}</span>
+        <span className={`x4-dir ${s.direction === "LONG" ? "long" : "short"}`}>{s.orderType || `${s.direction} — order type unknown`}</span>
         {s.tier && <span className={`x4-tier x4-tier--${s.tier.toLowerCase()}`}>{s.tier}</span>}
         <span className="x4-muted x4-signal__time">{s.openedAgo}</span>
       </div>

@@ -85,6 +85,7 @@ interface NewsPrediction {
 }
 
 interface HistorySignal {
+  orderType?: string | null;
   id: string;
   pair: string;
   direction: 'BUY' | 'SELL';
@@ -1133,7 +1134,7 @@ export default function SignalBuilder() {
                       'px-2 py-0.5 rounded text-[10px] font-bold uppercase',
                       s.direction === 'BUY' ? 'bg-emerald-500/10 text-emerald-400' : 'bg-red-500/10 text-red-400'
                     )}>
-                      {s.direction}
+                      {s.orderType || `${s.direction} — order type unknown`}
                     </span>
                   </td>
                   <td className="px-4 py-3 text-[#8A95A5]">{s.strategy}</td>
@@ -1145,7 +1146,7 @@ export default function SignalBuilder() {
                     ))}
                   </td>
                   <td className="px-4 py-3 text-[#F5A524] font-mono">{s.auto_confidence}/100</td>
-                  <td className="px-4 py-3 text-[#8A95A5]">{s.status}</td>
+                  <td className="px-4 py-3 text-[#8A95A5]">{s.status === 'PENDING_APPROVAL' ? 'PENDING — NOT ACTIVE' : s.status}</td>
                   <td className="px-4 py-3 text-[#5D6B80] text-xs">{new Date(s.created_at).toLocaleString()}</td>
                 </tr>
               ))}

@@ -3,6 +3,7 @@ export type ScreenshotChartEvidence = {
   swingHighs?: unknown;
   swingLows?: unknown;
   recentCandleRanges?: unknown;
+  priceAction?: unknown;
 };
 
 export type ScreenshotEvidence = {
@@ -41,7 +42,15 @@ export type ScreenshotDecision = {
 };
 
 type Bias = 'BULLISH' | 'BEARISH' | 'RANGE';
-type Chart = { timeframe: string; minutes: number | null; highs: number[]; lows: number[]; ranges: number[]; bias: Bias };
+type PriceAction = { pullback: string; retestLevel: number | null; rejection: string; stabilization: string; momentum: string; latestCandle: string; uncertainty: string };
+type Chart = { timeframe: string; minutes: number | null; highs: number[]; lows: number[]; ranges: number[]; bias: Bias; priceAction: PriceAction };
+
+function readPriceAction(value: unknown): PriceAction {
+  const input = value && typeof value === 'object' ? value as Record<string, unknown> : {};
+  const label = (key: string) => typeof input[key] === 'string' ? String(input[key]).toUpperCase() : 'UNKNOWN';
+  const retest = typeof input.retestLevel === 'number' && Number.isFinite(input.retestLevel) && input.retestLevel > 0 ? input.retestLevel : null;
+  return { pullback: label('pullback'), retestLevel: retest, rejection: label('rejection'), stabilization: label('stabilization'), momentum: label('momentum'), latestCandle: label('latestCandle'), uncertainty: typeof input.uncertainty === 'string' ? input.uncertainty : '' };
+}
 
 const numberList = (value: unknown): number[] =>
   (Array.isArray(value) ? value : []).map(Number).filter((value) => Number.isFinite(value) && value > 0);
@@ -154,11 +163,12 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
       lows,
       ranges: numberList(chart.recentCandleRanges),
       bias: biasFromSwings(highs, lows),
+      priceAction: readPriceAction(chart.priceAction),
     };
   });
   const ordered = [...charts].sort((left, right) => (right.minutes ?? -1) - (left.minutes ?? -1));
-  const higher = ordered[0];
-  const lower = ordered[ordered.length - 1];
+  const higher = charts.find((chart) => chart.minutes === 60) ?? ordered[0];
+  const lower = charts.find((chart) => chart.minutes === 15) ?? ordered[ordered.length - 1];
   const timeframe = charts.map((chart) => chart.timeframe).filter((label) => label !== 'Unclear').join('/') || 'Unclear';
   const base = makeBase(instrument, price, timeframe);
 
@@ -205,10 +215,31 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
     entryType: 'DIRECTIONAL ONLY',
     confidence: conflict ? 16 : aligned ? 30 : 22,
     reasoning: `${directionalChart.timeframe} swing structure is ${directionalChart.bias.toLowerCase()}; the directional bias is ${direction}. ${tfNote}`.trim(),
-    warnings: conflict ? 'The chart timeframes disagree; direction follows the lower timeframe and setup strength is reduced.' : '',
+    warnings: conflict ? 'The chart structures differ; the higher timeframe provides context and setup strength is reduced.' : '',
     tfStatus,
     tfNote,
   };
+
+  if (instrument === 'UNKNOWN') {
+    result.waitRule = 'INSTRUMENT_UNREADABLE';
+    result.confidence = 0;
+    result.warnings = 'The instrument could not be identified reliably.';
+    return result;
+  }
+  const validTimeframes = charts.length === 2 && charts.filter((chart) => chart.minutes === 60).length === 1 && charts.filter((chart) => chart.minutes === 15).length === 1;
+  if (!validTimeframes) {
+    result.waitRule = 'H1_M15_REQUIRED';
+    result.confidence = Math.min(result.confidence, 15);
+    result.warnings = 'Both readable H1 and M15 screenshots are needed to approve a setup.';
+    result.reasoning = `${result.reasoning} Setup not approved.`;
+    return result;
+  }
+  if (higher.bias === 'RANGE') {
+    result.waitRule = 'H1_TREND_UNCLEAR';
+    result.confidence = Math.min(result.confidence, 20);
+    result.warnings = 'The H1 trend is not clear enough to approve a pullback setup.';
+    return result;
+  }
 
   if (price === null) {
     result.confidence = Math.min(result.confidence, 12);
@@ -228,21 +259,34 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
     return result;
   }
 
-  const localEntryLevels = direction === 'BUY'
-    ? lowerChart.lows.filter((level) => level < price).sort((a, b) => b - a)
-    : lowerChart.highs.filter((level) => level > price).sort((a, b) => a - b);
-  const candidateEntry = localEntryLevels[0];
-  if (candidateEntry === undefined) {
+  const action = lowerChart.priceAction;
+  const directionWord = direction === 'BUY' ? 'BULLISH' : 'BEARISH';
+  const expectedPullback = direction === 'BUY' ? 'DOWN' : 'UP';
+  const oppositeWord = direction === 'BUY' ? 'BEARISH' : 'BULLISH';
+  const confirmations = [action.rejection, action.stabilization, action.momentum];
+  const supportiveCount = confirmations.filter((value) => value === directionWord).length;
+  const opposingCount = confirmations.filter((value) => value === oppositeWord).length;
+  if (action.pullback !== expectedPullback || supportiveCount === 0 || supportiveCount <= opposingCount) {
+    result.waitRule = 'PULLBACK_EVIDENCE_UNCLEAR';
+    result.confidence = Math.min(result.confidence, 24);
+    result.warnings = 'The pullback or continuation evidence is not clear enough to approve an order.';
+    return result;
+  }
+  const relevantSwings = direction === 'BUY' ? lowerChart.lows : lowerChart.highs;
+  const candidateEntry = action.retestLevel;
+  const validRetest = candidateEntry !== null && relevantSwings.some((level) => level.toFixed(digits) === candidateEntry.toFixed(digits))
+    && (direction === 'BUY' ? candidateEntry < price : candidateEntry > price);
+  if (!validRetest || candidateEntry === null) {
     result.confidence = Math.min(result.confidence, 24);
     result.waitRule = 'PULLBACK_LEVEL_UNAVAILABLE';
-    result.warnings = `${result.warnings} No visible entry swing is available on the lower-timeframe chart.`.trim();
-    result.reasoning = `${result.reasoning} No visible pullback/bounce level was found.`;
+    result.warnings = 'No reliable structural pullback entry was identified on the M15 chart.';
+    result.reasoning = `${result.reasoning} No validated pullback/bounce level was found.`;
     return result;
   }
 
-
-  const entry = Math.abs(price - candidateEntry) <= typicalRange * 0.25 ? price : candidateEntry;
-  const entryType = entry === price ? `IMMEDIATE ${direction}` : `${direction} LIMIT`;
+  const immediate = Math.abs(price - candidateEntry) <= typicalRange * 0.25 && action.latestCandle === 'CLOSED';
+  const entry = immediate ? price : candidateEntry;
+  const entryType = immediate ? `IMMEDIATE ${direction}` : `${direction} LIMIT`;
   const stopDirection = direction === 'BUY' ? -1 : 1;
   const structureStop = candidateEntry + stopDirection * typicalRange;
   const averageRange = lowerChart.ranges.reduce((sum, range) => sum + range / lowerChart.ranges.length, 0);
@@ -263,8 +307,8 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
   }
   if (stopWarning) result.warnings = `${result.warnings} ${stopWarning}`.trim();
   const targetCandidates = direction === 'BUY'
-    ? allHighs.filter((level) => level > Math.max(entry, price)).sort((a, b) => a - b)
-    : allLows.filter((level) => level < Math.min(entry, price)).sort((a, b) => b - a);
+    ? allHighs.filter((level) => level > entry).sort((a, b) => a - b)
+    : allLows.filter((level) => level < entry).sort((a, b) => b - a);
   const targets = targetCandidates.slice(0, 3);
   const target = targets[0];
   const riskTicks = Math.abs(entryTicks - stopTicks);
@@ -291,7 +335,8 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
 
   result.status = 'PLANNED';
   result.waitRule = 'NONE';
-  result.confidence = Math.min(80, (aligned ? 35 : 22) + 15 + (rr >= 2 ? 20 : 15) + (entryType.startsWith('IMMEDIATE') ? 10 : 5));
+  const evidenceCount = supportiveCount - opposingCount;
+  result.confidence = Math.min(80, 35 + evidenceCount * 5 + (rr >= 2 ? 15 : 10) + (action.latestCandle === 'CLOSED' ? 5 : 0));
   result.reasoning = `${directionalChart.timeframe} ${directionalChart.bias.toLowerCase()} swing structure. ${direction === 'BUY' ? 'The plan buys a pullback to visible support' : 'The plan sells a bounce to visible resistance'}; the stop is beyond that swing and TP1 is the nearest visible opposing level.`;
   if (conflict) result.warnings = `The higher- and lower-timeframe structures conflict; direction follows the higher-timeframe bias and setup strength is reduced. ${stopWarning}`.trim();
   return result;

@@ -114,7 +114,7 @@ export default function Dashboard() {
     const marketStates = (scannerState.marketStates || []).filter((s: any) => PAIRS.includes(s.pair));
 
     const active = allSignals.filter(s => PAIRS.includes(s.pair) && s.is_active !== false && ['LIVE', 'TP1_HIT', 'TP2_HIT'].includes(s.status));
-    const closed = [...closedSignals, ...allSignals.filter(s => PAIRS.includes(s.pair) && (s.is_active === false || ['CLOSED', 'TP3_HIT', 'STOP_LOSS_HIT'].includes(s.status)))];
+    const closed = [...closedSignals, ...allSignals.filter(s => PAIRS.includes(s.pair) && s.status !== 'PENDING_APPROVAL' && (s.is_active === false || ['CLOSED', 'TP3_HIT', 'STOP_LOSS_HIT'].includes(s.status)))];
 
     // Deduplicate by id
     const uniqueClosed = Array.from(new Map(closed.map(s => [s.id, s])).values());
@@ -191,6 +191,7 @@ export default function Dashboard() {
         id: String(s.id || ''),
         pair: s.pair,
         direction: isLong ? 'LONG' as const : 'SHORT' as const,
+        orderType: s.orderType ?? null,
         entry,
         sl: s.sl || 0,
         tp1: s.tp1 || 0,
@@ -224,17 +225,18 @@ export default function Dashboard() {
     });
 
     const latestSignals = [...allSignals]
-      .filter(s => PAIRS.includes(s.pair) && s.status !== 'REJECTED' && s.tier !== 'Reject')
+      .filter(s => PAIRS.includes(s.pair) && s.status !== 'REJECTED' && (s.tier !== 'Reject' || s.orderType))
       .sort((a, b) => new Date(b.created_at || b.timestamp || '').getTime() - new Date(a.created_at || a.timestamp || '').getTime())
       .slice(0, 5)
       .map(s => ({
         id: String(s.id || ''),
         pair: s.pair,
         direction: s.direction === 'BUY' || s.direction === 'LONG' || s.signal === 'BUY' ? 'LONG' as const : 'SHORT' as const,
+        orderType: s.orderType ?? null,
         entry: Number(s.entry_price || s.entry || 0),
         sl: Number(s.sl || 0),
         tp1: Number(s.tp1 || 0),
-        status: String(s.status || (s.is_active === false ? 'CLOSED' : 'LIVE')),
+        status: s.status === 'PENDING_APPROVAL' ? 'PENDING — NOT ACTIVE' : String(s.status || (s.is_active === false ? 'CLOSED' : 'LIVE')),
         isActive: s.is_active !== false,
         openedAgo: daysAgo(s.created_at || s.timestamp || ''),
       }));
@@ -264,7 +266,7 @@ export default function Dashboard() {
       const d = new Date(s.created_at || s.timestamp);
       const closedAt = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ', ' +
         d.toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' });
-      return { pair: s.pair, direction: isLong ? 'LONG' as const : 'SHORT' as const, entry, exit, result, pips: Number(pips.toFixed(1)), closedAt };
+      return { pair: s.pair, direction: isLong ? 'LONG' as const : 'SHORT' as const, orderType: s.orderType ?? null, entry, exit, result, pips: Number(pips.toFixed(1)), closedAt };
     });
 
     const h = new Date().getUTCHours();

@@ -473,7 +473,7 @@ export default function ChartAnalyzer() {
                 <div>
                   <p className="text-xs font-bold uppercase tracking-widest text-slate-400">Trade Decision</p>
                   <p className={cn("text-4xl font-black", getTradeBadge(result.trade).text)}>
-                    {getTradeBadge(result.trade).label}
+                    {result.status !== 'PLANNED' ? 'Setup not approved' : result.entryType?.endsWith('LIMIT') ? result.entryType : getTradeBadge(result.trade).label}
                   </p>
                 </div>
               </div>
@@ -548,17 +548,17 @@ export default function ChartAnalyzer() {
                       ? 'bg-red-500/20 border border-red-500/50 text-red-400'
                       : 'bg-blue-500/20 border border-blue-500/50 text-blue-300'
                 )}>
-                  {result.trade.toUpperCase() === 'BUY' && '↗️ BUY'}
-                  {result.trade.toUpperCase() === 'SELL' && '↘️ SELL'}
-                  {result.trade.toUpperCase() === 'WAIT' && '⏸️ WAIT'}
+                  {result.status === 'PLANNED' && result.trade.toUpperCase() === 'BUY' && `↗️ ${result.entryType === 'BUY LIMIT' ? 'BUY LIMIT' : 'BUY'}`}
+                  {result.status === 'PLANNED' && result.trade.toUpperCase() === 'SELL' && `↘️ ${result.entryType === 'SELL LIMIT' ? 'SELL LIMIT' : 'SELL'}`}
+                  {result.status !== 'PLANNED' && 'Setup not approved'}
                 </div>
               </div>
 
               {/* Use these prices to [BUY/SELL] */}
               <p className="text-xs text-slate-500 font-medium">
-                {result.trade.toUpperCase() === 'BUY' && (result.status === 'PLANNED' ? '🔼 Use these prices to BUY' : 'BUY bias; setup not approved')}
-                {result.trade.toUpperCase() === 'SELL' && (result.status === 'PLANNED' ? '🔽 Use these prices to SELL' : 'SELL bias; setup not approved')}
-                {result.trade.toUpperCase() === 'WAIT' && '⏸️ Wait for a better setup - do NOT trade now'}
+                {result.trade.toUpperCase() === 'BUY' && (result.status === 'PLANNED' ? result.entryType === 'BUY LIMIT' ? 'BUY LIMIT — planned, not active' : '🔼 Use these prices to BUY' : 'BUY bias; setup not approved')}
+                {result.trade.toUpperCase() === 'SELL' && (result.status === 'PLANNED' ? result.entryType === 'SELL LIMIT' ? 'SELL LIMIT — planned, not active' : '🔽 Use these prices to SELL' : 'SELL bias; setup not approved')}
+                {result.trade.toUpperCase() === 'WAIT' && 'Setup not approved — do not trade now'}
               </p>
               <p className="text-xs text-slate-500">{result.status === 'DIRECTIONAL_ONLY' ? 'Tentative structure levels only. This setup is not approved for execution.' : result.entryType?.endsWith('LIMIT') ? `${result.entryType} is pending and is not active until price reaches the Entry below.` : 'Entry uses the visible current-price marker from the lowest-timeframe screenshot.'} Screenshot price: {result.screenshotMarketPrice || 'Unavailable'}.</p>
 

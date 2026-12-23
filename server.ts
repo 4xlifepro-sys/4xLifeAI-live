@@ -11,6 +11,7 @@ import {
 } from "./server/signal-builder.js";
 import { predictNewsFromCalendar } from "./server/news-prediction.js";
 import { decideScreenshotStrategy } from "./server/chart-analyzer-strategy.js";
+import { signalOrderType } from "./src/lib/signalOrderType.js";
 import { CHART_READER_PROMPT, CHART_READER_RESPONSE_SCHEMA, parseChartReaderResponse } from "./server/chart-analyzer-reader.js";
 import multer from "multer";
 import path from "path";
@@ -803,9 +804,10 @@ async function startServer() {
            ...d,
            opened_at: d.created_at,
            entry: d.entry_price,
+           orderType: signalOrderType(d.direction, d.reason),
         }));
-        openTrades = allTrades.filter((t: any) => t.is_active);
-        closedTrades = allTrades.filter((t: any) => !t.is_active && t.result);
+        openTrades = allTrades.filter((t: any) => t.status !== 'PENDING_APPROVAL' && t.is_active);
+        closedTrades = allTrades.filter((t: any) => t.status !== 'PENDING_APPROVAL' && !t.is_active && t.result);
       }
     } else {
       // In-memory fallback
@@ -894,6 +896,7 @@ async function startServer() {
 
     res.json({
       openTrades,
+      pendingTrades: allTrades.filter((trade: any) => trade.status === 'PENDING_APPROVAL'),
       closedTrades,
       tradeStats: {
         totalTrades,
@@ -1151,6 +1154,7 @@ async function startServer() {
         id: d.id,
         pair: d.pair,
         direction: d.direction,
+        orderType: signalOrderType(d.direction, d.reason),
         entry: d.entry_price,
         entry_price: d.entry_price,
         sl: d.is_active ? d.sl : d.original_sl ?? d.sl,
@@ -1210,10 +1214,11 @@ async function startServer() {
         return res.status(500).json({ error: error.message });
       }
       
-      const mapped = (data || []).map((d: any) => ({
+      const mapped = (data || []).filter((row: any) => row.status !== 'PENDING_APPROVAL').map((d: any) => ({
         id: d.id,
         pair: d.pair,
         direction: d.direction,
+        orderType: signalOrderType(d.direction, d.reason),
         entry: d.entry_price,
         entry_price: d.entry_price,
         sl: d.is_active ? d.sl : d.original_sl ?? d.sl,
@@ -1374,7 +1379,7 @@ async function startServer() {
       news_prediction: hasFutureNews ? String(analysis.newsPrediction || 'NEUTRAL').toUpperCase() : null,
       news_probability: hasFutureNews ? Math.max(50, Math.min(75, Number(analysis.newsProbability) || 50)) : null,
       news_reason: hasFutureNews ? String(analysis.newsReason || '') : null,
-      reason: `${isLimitPlan ? `${entryType} planned, not active until price reaches entry; expiry ${analysis.limitExpiryLabel || '8 entry-timeframe candles'}. ` : ''}${analysis.reasoning || 'Manual screenshot signal'}${hasFutureNews ? ` NEWS: ${analysis.newsEvent} — ${analysis.newsPrediction || 'NEUTRAL'} ${analysis.newsProbability || 50}% — ${analysis.newsReason || ''}` : ''}`,
+      reason: `${isLimitPlan ? `${entryType} planned, not active until price reaches entry; expiry ${analysis.limitExpiryLabel || '8 entry-timeframe candles'}. ` : `${direction} immediate entry; `}${analysis.reasoning || 'Manual screenshot signal'}${hasFutureNews ? ` NEWS: ${analysis.newsEvent} — ${analysis.newsPrediction || 'NEUTRAL'} ${analysis.newsProbability || 50}% — ${analysis.newsReason || ''}` : ''}`,
     };
 
     let { error: insertError } = await supabase.from('signals').insert([signalPayload]);
@@ -2187,6 +2192,7 @@ The fields trade, entryType, entry, stopLoss, tp1, tp2, tp3, riskReward, confide
           swingHighs: chart.swingHighs,
           swingLows: chart.swingLows,
           recentCandleRanges: chart.recentCandleRanges,
+          priceAction: chart.priceAction,
         })),
       };
       swingCounts = readerResponse.charts.map((chart) => ({
@@ -2435,7 +2441,7 @@ The fields trade, entryType, entry, stopLoss, tp1, tp2, tp3, riskReward, confide
     try {
       const result = await listAdminSignals(200);
       if (!result.ok) return res.status(500).json({ error: result.error });
-      res.json({ success: true, signals: result.signals });
+      res.json({ success: true, signals: result.signals.map((signal: any) => ({ ...signal, orderType: signalOrderType(signal.direction, signal.reason) })) });
     } catch (e: any) {
       console.error('[signal-builder/history] error:', e);
       res.status(500).json({ error: e.message || 'Failed to load history' });
