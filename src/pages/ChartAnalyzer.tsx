@@ -475,8 +475,9 @@ export default function ChartAnalyzer() {
                 <div>
                   <p className="text-xs font-bold uppercase tracking-widest text-slate-400">Trade Decision</p>
                   <p className={cn("text-4xl font-black", getTradeBadge(result.trade).text)}>
-                    {result.planStatus === 'CANDIDATE' ? `${result.orderType} CANDIDATE — not approved` : result.status !== 'PLANNED' ? 'Setup not approved' : result.entryType?.endsWith('LIMIT') ? result.entryType : getTradeBadge(result.trade).label}
+                    {result.planStatus === 'CANDIDATE' ? result.orderType : result.status !== 'PLANNED' ? 'Setup not approved' : result.entryType?.endsWith('LIMIT') ? result.entryType : getTradeBadge(result.trade).label}
                   </p>
+                  {result.planStatus === 'CANDIDATE' && <p className="text-xs font-semibold text-slate-400 mt-1">Indicative only · Do not trade</p>}
                 </div>
               </div>
               <div className="text-right">
@@ -552,17 +553,17 @@ export default function ChartAnalyzer() {
                 )}>
                   {result.status === 'PLANNED' && result.trade.toUpperCase() === 'BUY' && `↗️ ${result.entryType === 'BUY LIMIT' ? 'BUY LIMIT' : 'BUY'}`}
                   {result.status === 'PLANNED' && result.trade.toUpperCase() === 'SELL' && `↘️ ${result.entryType === 'SELL LIMIT' ? 'SELL LIMIT' : 'SELL'}`}
-                  {result.status !== 'PLANNED' && (result.planStatus === 'CANDIDATE' ? `${result.orderType} CANDIDATE — not approved` : 'Setup not approved')}
+                  {result.status !== 'PLANNED' && (result.planStatus === 'CANDIDATE' ? result.orderType : 'Setup not approved')}
                 </div>
               </div>
 
               {/* Use these prices to [BUY/SELL] */}
               <p className="text-xs text-slate-500 font-medium">
-                {result.trade.toUpperCase() === 'BUY' && (result.status === 'PLANNED' ? result.entryType === 'BUY LIMIT' ? 'BUY LIMIT — planned, not active' : '🔼 Use these prices to BUY' : 'BUY bias; setup not approved')}
-                {result.trade.toUpperCase() === 'SELL' && (result.status === 'PLANNED' ? result.entryType === 'SELL LIMIT' ? 'SELL LIMIT — planned, not active' : '🔽 Use these prices to SELL' : 'SELL bias; setup not approved')}
+                {result.trade.toUpperCase() === 'BUY' && (result.status === 'PLANNED' ? result.entryType === 'BUY LIMIT' ? 'BUY LIMIT — planned, not active' : '🔼 Use these prices to BUY' : result.planStatus === 'CANDIDATE' ? 'BUY bias; indicative only' : 'BUY bias; setup not approved')}
+                {result.trade.toUpperCase() === 'SELL' && (result.status === 'PLANNED' ? result.entryType === 'SELL LIMIT' ? 'SELL LIMIT — planned, not active' : '🔽 Use these prices to SELL' : result.planStatus === 'CANDIDATE' ? 'SELL bias; indicative only' : 'SELL bias; setup not approved')}
                 {result.trade.toUpperCase() === 'WAIT' && 'Setup not approved — do not trade now'}
               </p>
-              <p className="text-xs text-slate-500">{result.planStatus === 'CANDIDATE' ? 'CANDIDATE only — not approved or executable. Any visible levels are tentative.' : result.status === 'DIRECTIONAL_ONLY' ? 'Tentative structure levels only. This setup is not approved for execution.' : result.entryType?.endsWith('LIMIT') ? `APPROVED ${result.entryType} — pending and not active until price reaches the Entry below.` : 'Entry uses the visible current-price marker from the lowest-timeframe screenshot.'} Screenshot price: {result.screenshotMarketPrice || 'Unavailable'}.</p>
+              <p className="text-xs text-slate-500">{result.planStatus === 'CANDIDATE' ? 'Indicative levels only; do not trade.' : result.status === 'DIRECTIONAL_ONLY' ? 'Tentative structure levels only. This setup is not approved for execution.' : result.entryType?.endsWith('LIMIT') ? `APPROVED ${result.entryType} — pending and not active until price reaches the Entry below.` : 'Entry uses the visible current-price marker from the lowest-timeframe screenshot.'} Screenshot price: {result.screenshotMarketPrice || 'Unavailable'}.</p>
 
               {result.trade.toUpperCase() === 'WAIT' && isRealPrice(result.entry) && isRealPrice(result.stopLoss) && isRealPrice(result.tp1) && (
                 <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl p-3 flex items-start gap-2.5">

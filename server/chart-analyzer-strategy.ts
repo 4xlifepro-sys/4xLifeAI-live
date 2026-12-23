@@ -315,12 +315,12 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
     result.confidence = Math.min(result.confidence, 24);
     result.waitRule = supported ? 'PULLBACK_LEVEL_UNAVAILABLE' : 'PULLBACK_EVIDENCE_UNCLEAR';
     result.warnings = `${contextWarning} ${supported ? 'No reliable immediate entry or structural pullback entry was identified on the M15 chart.' : 'The pullback or continuation evidence is not clear enough to approve an order.'}`.trim();
-    return result;
+    if (!validRetest) return result;
   }
 
   const attempts = [
     ...(immediateConfirmed ? [{ entry: price, structure: immediateStructure, entryType: `IMMEDIATE ${direction}`, orderType: direction }] : []),
-    ...(pendingSupported ? [{ entry: candidateEntry as number, structure: candidateEntry as number, entryType: limitType, orderType: limitType }] : []),
+    ...(validRetest ? [{ entry: candidateEntry as number, structure: candidateEntry as number, entryType: limitType, orderType: limitType }] : []),
   ];
   const stopDirection = direction === 'BUY' ? -1 : 1;
   const averageRange = lowerChart.ranges.reduce((sum, range) => sum + range / lowerChart.ranges.length, 0);
@@ -361,6 +361,11 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
     result.riskReward = target === undefined ? 'N/A' : formatRatio(rr);
     result.tp2RiskReward = targets[1] === undefined ? undefined : formatRatio(targetRatio(targets[1]));
     result.tp3RiskReward = targets[2] === undefined ? undefined : formatRatio(targetRatio(targets[2]));
+    if (attempt.orderType === limitType && !pendingSupported) {
+      const targetWarning = target === undefined ? 'No visible target is available.' : rr < 1.5 ? 'The nearest visible target provides less than 1.5R.' : '';
+      result.warnings = `${result.warnings} ${stopWarning} ${targetWarning} Levels are tentative; do not publish or execute.`.replace(/\s+/g, ' ').trim();
+      return result;
+    }
     if (target === undefined || rr < 1.5) {
       result.confidence = Math.min(result.confidence, 25);
       result.waitRule = target === undefined ? 'NO_VISIBLE_TARGET' : 'TARGET_RR_BELOW_1_5';
