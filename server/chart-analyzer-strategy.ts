@@ -205,8 +205,8 @@ export function decideScreenshotStrategy(evidence: ScreenshotEvidence): Screensh
   const rawCharts = Array.isArray(evidence.charts) ? evidence.charts as ScreenshotChartEvidence[] : [];
   const charts: Chart[] = rawCharts.slice(0, 2).map((chart) => {
     const tf = normalizedTimeframe(chart.timeframe);
-    const highs = [...new Set(numberList(chart.swingHighs))];
-    const lows = [...new Set(numberList(chart.swingLows))];
+    const highs = numberList(chart.swingHighs);
+    const lows = numberList(chart.swingLows);
     const recentBias = biasFromSwings(highs, lows);
     const bias = tf.minutes === 60 && recentBias === 'RANGE' ? broaderBiasFromSwings(highs, lows) : recentBias;
     return {

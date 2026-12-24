@@ -491,6 +491,55 @@ test('the logged XAUUSD chart keeps its broader bearish H1 bias during an M15 bo
   assert.equal(result.orderType, null);
 });
 
+test('the second logged XAUUSD reading cannot approve a bullish bounce as a bearish setup', () => {
+  const evidence = {
+    instrument: 'XAUUSD',
+    price: 3606.98,
+    charts: [
+      { timeframe: '1h', swingHighs: [3850.5, 3790, 3745.2, 3712.1, 3680.4, 3615, 3610.5], swingLows: [3612, 3645.1, 3631.8, 3580, 3565.5, 3595, 3585], recentCandleRanges: [12.5, 8.2, 15.4, 9.1, 11.8, 14.2, 10.5, 13.1, 9.8, 12] },
+      { timeframe: '15', swingHighs: [3648, 3631.5, 3623, 3618.5, 3614.2, 3610.8], swingLows: [3602, 3590.5, 3585.1, 3568.2, 3594, 3588.5], recentCandleRanges: [7.1, 9.4, 6.2, 8.5, 10.1, 5.8, 7.3, 8.9, 6.4, 11.2], priceAction: { pullback: 'UP', retestLevel: 3568.2, rejection: 'NONE', stabilization: 'BULLISH', momentum: 'BULLISH', latestCandle: 'FORMING', uncertainty: '' } },
+    ],
+  };
+  const recorded = decideScreenshotStrategy(evidence);
+  assert.equal(recorded.trade, 'SELL');
+  assert.equal(recorded.waitRule, 'PULLBACK_EVIDENCE_UNCLEAR');
+  assert.equal(recorded.entry, 'N/A');
+  assert.notEqual(recorded.planStatus, 'APPROVED');
+
+  const hypothetical = decideScreenshotStrategy({
+    ...evidence,
+    charts: [evidence.charts[0], { ...evidence.charts[1], priceAction: { ...evidence.charts[1].priceAction, retestLevel: 3610.8 } }],
+  });
+  assert.equal(hypothetical.planStatus, 'CANDIDATE');
+  assert.equal(hypothetical.entry, '3610.800');
+  assert.equal(hypothetical.waitRule, 'PULLBACK_EVIDENCE_UNCLEAR');
+  assert.notEqual(hypothetical.status, 'PLANNED');
+});
+
+test('repeated H1 swing prices retain chronological order when the latest structure turns bullish', () => {
+  const result = decideScreenshotStrategy({
+    ...bullishEvidence,
+    charts: [
+      { timeframe: '1H', swingHighs: [120, 110, 120], swingLows: [100, 90, 95], recentCandleRanges: [1] },
+      { timeframe: '15M', swingHighs: [110, 108], swingLows: [100, 98], recentCandleRanges: [1] },
+    ],
+  });
+  assert.equal(result.trade, 'BUY');
+  assert.match(result.marketStructure, /1H: HH \+ HL/);
+});
+
+test('repeated H1 swing prices retain chronological order when the latest structure turns bearish', () => {
+  const result = decideScreenshotStrategy({
+    ...bullishEvidence,
+    charts: [
+      { timeframe: '1H', swingHighs: [100, 110, 100], swingLows: [80, 90, 80], recentCandleRanges: [1] },
+      bullishEvidence.charts[1],
+    ],
+  });
+  assert.equal(result.trade, 'SELL');
+  assert.match(result.marketStructure, /1H: LH \+ LL/);
+});
+
 test('broader bullish H1 swings remain bullish during a bearish M15 pullback', () => {
   const result = decideScreenshotStrategy({
     instrument: 'EURUSD',

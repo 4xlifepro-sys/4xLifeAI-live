@@ -48,7 +48,7 @@ For each chart return recentCandleRanges: the high minus the low of recent CLOSE
 STEP 6. PRICE ACTION EVIDENCE
 For each chart add priceAction with these fields:
 - pullback: DOWN, UP, NONE or UNKNOWN, describing the recent move against the preceding swing trend.
-- retestLevel: an actually visible swing price involved in that pullback, or null if unclear. Do not pick a level simply because it is nearest.
+- retestLevel: an actually visible swing level the pullback is approaching or retesting, or null if unclear. For an upward pullback, report the relevant swing high, not the low where the bounce began. For a downward pullback, report the relevant swing low, not the high where the decline began. Do not pick a level simply because it is nearest or guess a level without visible evidence.
 - rejection, stabilization, momentum: BULLISH, BEARISH, NONE or UNKNOWN, describing visible price action independently. Consider candle bodies, wicks, strength, structural reactions, break and continuation, and pullback stabilization. If a signal cannot be judged, use UNKNOWN.
 - latestCandle: CLOSED, FORMING or UNKNOWN. Do not describe a forming candle as confirmed.
 - uncertainty: a short description of unclear chart evidence, or an empty string.
