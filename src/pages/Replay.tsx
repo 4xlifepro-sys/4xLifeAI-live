@@ -36,7 +36,7 @@ function ReplayWorkspace({ userId }: { userId: string }) {
     </div>
     <div ref={attachRoot} />
     {root && createPortal(<>
-      <style>{replayStyles.replace(':root {', ':host {').replace('body { margin: 0;', ':host { display: block; margin: 0;')}</style>
+      <style>{replayStyles}</style>
       {!importing && <ReplayApp key={`${userId}:${version}`} userId={userId} />}
     </>, root)}
   </>;
