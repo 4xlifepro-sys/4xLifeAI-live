@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Link, useLocation } from 'react-router-dom';
-import { LayoutDashboard, Home as HomeIcon, User, Share2, Sparkles, Cpu, LifeBuoy, Activity, LogOut, Shield, MoreVertical, Menu, X, Scan, Calculator } from 'lucide-react';
+import { LayoutDashboard, Home as HomeIcon, User, Share2, Sparkles, Cpu, LifeBuoy, Activity, LogOut, Shield, MoreVertical, Menu, X, Scan, Calculator, PlayCircle } from 'lucide-react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
@@ -31,6 +31,8 @@ import Login from './pages/auth/Login';
 import Signup from './pages/auth/Signup';
 import ForgotPassword from './pages/auth/ForgotPassword';
 import ResetPassword from './pages/auth/ResetPassword';
+
+const Replay = lazy(() => import('./pages/Replay'));
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -121,6 +123,7 @@ function GlobalLayout() {
     { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { path: '/today-signals', label: "Today's Signals", icon: Activity },
     { path: '/chart-analyzer', label: 'Chart Analyzer', icon: Scan },
+    { path: '/replay', label: 'Replay', icon: PlayCircle },
     { path: '/calculators', label: 'Calculators', icon: Calculator },
     { path: '/plans', label: 'Plans', icon: Sparkles },
     { path: '/ai-coach', label: 'AI Coach', icon: Cpu },
@@ -137,6 +140,7 @@ function GlobalLayout() {
   ];
 
   const moreNavItems = user ? [
+    { path: '/replay', label: 'Replay', icon: PlayCircle },
     { path: '/trades', label: 'Trade Monitor', icon: Activity },
     { path: '/validation', label: 'Validation', icon: Activity },
     { path: '/referrals', label: 'Referrals', icon: Share2 },
@@ -399,6 +403,7 @@ function GlobalLayout() {
           <Route path="/validation" element={<ProtectedRoute><ValidationAnalytics /></ProtectedRoute>} />
           <Route path="/ai-coach" element={<ProtectedRoute><AICoach /></ProtectedRoute>} />
           <Route path="/chart-analyzer" element={<ProtectedRoute><ChartAnalyzer /></ProtectedRoute>} />
+          <Route path="/replay" element={<ProtectedRoute><Suspense fallback={<LoadingScreen />}><Replay /></Suspense></ProtectedRoute>} />
           <Route path="/calculators" element={<ProtectedRoute><Calculators /></ProtectedRoute>} />
           <Route path="/signals" element={<ProtectedRoute><Signals /></ProtectedRoute>} />
         </Routes>
