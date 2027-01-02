@@ -2,6 +2,9 @@ import { DEFAULT_BOTTOM_EMA_SELL, type BottomEmaSellSettings } from './lib/botto
 import type { IndicatorInstance } from './lib/indicators';
 import { DEFAULT_CHART_APPEARANCE, type ChartAppearance } from './lib/chartAppearance';
 
+export const REPLAY_SYMBOLS = ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'USDCHF', 'USDCAD', 'AUDUSD', 'NZDUSD', 'EURGBP', 'EURJPY', 'GBPJPY'] as const;
+export type ReplaySymbol = (typeof REPLAY_SYMBOLS)[number];
+
 export const TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', 'MN'] as const;
 
 export type Timeframe = (typeof TIMEFRAMES)[number];
@@ -16,6 +19,7 @@ export type Candle = {
   low: number;
   close: number;
   volume: number;
+  spread?: number;
 };
 
 export type DataSet = {

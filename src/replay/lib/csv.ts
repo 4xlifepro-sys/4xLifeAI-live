@@ -1,4 +1,4 @@
-import { inferTimeframe, type Candle, type DataSet, type Timeframe } from '../domain';
+import { inferTimeframe, REPLAY_SYMBOLS, type Candle, type DataSet, type ReplaySymbol, type Timeframe } from '../domain';
 
 type ParsedCsv = { data: string[][]; errors: string[] };
 
@@ -8,6 +8,7 @@ function splitCsv(source: string): ParsedCsv {
   let row: string[] = [];
   let cell = '';
   let quoted = false;
+  const delimiter = (source.split(/\r?\n/, 1)[0].match(/\t/g)?.length ?? 0) > (source.split(/\r?\n/, 1)[0].match(/,/g)?.length ?? 0) ? '\t' : ',';
   for (let index = 0; index < source.length; index += 1) {
     const character = source[index];
     if (quoted) {
@@ -21,7 +22,7 @@ function splitCsv(source: string): ParsedCsv {
       }
     } else if (character === '"' && cell.length === 0) {
       quoted = true;
-    } else if (character === ',') {
+    } else if (character === delimiter) {
       row.push(cell.trim());
       cell = '';
     } else if (character === '\n' || character === '\r') {
@@ -41,7 +42,7 @@ function splitCsv(source: string): ParsedCsv {
 }
 
 function normalizeHeader(header: string): string {
-  return header.toLowerCase().replace(/[\s_\-./()]/g, '');
+  return header.toLowerCase().replace(/[\s_\-./()<>]/g, '');
 }
 
 function headerIndex(headers: string[], aliases: string[]): number {
@@ -77,7 +78,9 @@ function finiteNumber(value: string): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-export function parseGoldCsv(source: string, name: string): DataSet {
+export function parseGoldCsv(source: string, name: string, selectedSymbol: ReplaySymbol = 'XAUUSD', includeSpread = false): DataSet {
+  const filenameSymbol = REPLAY_SYMBOLS.find(symbol => new RegExp(`^${symbol}(?:m)?(?:[_ .-]|$)`, 'i').test(name));
+  if (filenameSymbol && filenameSymbol !== selectedSymbol) throw new Error(`This file is ${filenameSymbol}. Select ${filenameSymbol} before importing.`);
   const parsed = splitCsv(source.replace(/^\uFEFF/, ''));
   if (parsed.errors.length) throw new Error(parsed.errors.join(' '));
   if (parsed.data.length < 2) throw new Error('The CSV needs a header and at least one candle.');
@@ -92,7 +95,9 @@ export function parseGoldCsv(source: string, name: string): DataSet {
   const highColumn = headerIndex(headers, ['high', 'h']);
   const lowColumn = headerIndex(headers, ['low', 'l']);
   const closeColumn = headerIndex(headers, ['close', 'c', 'last']);
-  const volumeColumn = headerIndex(headers, ['volume', 'vol', 'tickvolume']);
+  const volumeColumn = headerIndex(headers, ['tickvol', 'tickvolume', 'volume', 'vol']);
+  const spreadColumn = headerIndex(headers, ['spread']);
+  if (includeSpread && spreadColumn < 0) throw new Error('The CSV must contain a spread column.');
   if ([openColumn, highColumn, lowColumn, closeColumn].some(index => index < 0) || (timeColumn < 0 && dateColumn < 0)) {
     throw new Error('Required columns: Timestamp (or Date) and Open, High, Low, Close. Volume is optional.');
   }
@@ -116,14 +121,14 @@ export function parseGoldCsv(source: string, name: string): DataSet {
       pricePrecision = Math.min(6, Math.max(pricePrecision, decimals));
     }
     const volume = volumeColumn >= 0 ? finiteNumber(row[volumeColumn] ?? '') ?? 0 : 0;
-    const symbol = symbolColumn >= 0 ? (row[symbolColumn] ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '') : 'XAUUSD';
-    const isGoldSymbol = symbol.startsWith('XAUUSD') && !symbol.startsWith('XAUUSDT');
-    if (!isGoldSymbol) {
+    const spreadPoints = includeSpread ? finiteNumber(row[spreadColumn] ?? '') : undefined;
+    const symbol = symbolColumn >= 0 ? (row[symbolColumn] ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '') : selectedSymbol;
+    if (symbol !== selectedSymbol && symbol !== `${selectedSymbol}M`) {
       rowsSkipped += 1;
       otherSymbolRows += 1;
       continue;
     }
-    if (!time || [open, high, low, close].some(value => value === undefined) || [open, high, low, close].some(value => value! <= 0) || volume < 0 || high! < Math.max(open!, close!, low!) || low! > Math.min(open!, close!, high!)) {
+    if (!time || [open, high, low, close].some(value => value === undefined) || [open, high, low, close].some(value => value! <= 0) || volume < 0 || (includeSpread && (spreadPoints === undefined || spreadPoints < 0)) || high! < Math.max(open!, close!, low!) || low! > Math.min(open!, close!, high!)) {
       rowsSkipped += 1;
       continue;
     }
@@ -132,11 +137,11 @@ export function parseGoldCsv(source: string, name: string): DataSet {
       continue;
     }
     seen.add(time);
-    candles.push({ time, open: open!, high: high!, low: low!, close: close!, volume });
+    candles.push({ time, open: open!, high: high!, low: low!, close: close!, volume, ...(includeSpread ? { spread: spreadPoints! / 1000 } : {}) });
   }
 
   candles.sort((first, second) => first.time - second.time);
-  if (!candles.length) throw new Error('No valid XAUUSD candles were found. Check the headers, timestamps, and OHLC values.');
+  if (!candles.length) throw new Error('No valid candles were found for the selected symbol. Check the headers, timestamps, and OHLC values.');
   let gapCount = 0;
   const timeframe = inferTimeframe(candles);
   const expectedSeconds: Record<Exclude<Timeframe, 'MN'>, number> = { M1: 60, M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400, W1: 604800 };

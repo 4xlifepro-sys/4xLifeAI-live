@@ -1,4 +1,4 @@
-import type { Candle, Settings, Trade } from '../domain';
+import type { Candle, ReplaySymbol, Settings, Trade } from '../domain';
 import { restoreIndicators } from './indicators';
 import { restoreChartAppearance } from './chartAppearance';
 
@@ -8,11 +8,12 @@ const CANDLE_STORE = 'datasets';
 const SESSION_KEY = '4xlife-replay:session';
 
 export type ReplayPartial = { index: number; progress: number; startTrades: Trade[] };
-type PersistedSession = { settings: Settings; trades: Trade[]; fileName: string; replayPartial?: ReplayPartial | null };
+type PersistedSession = { settings: Settings; trades: Trade[]; fileName: string; sourceType?: 'simulated' | 'imported'; replayPartial?: ReplayPartial | null };
 
-function storageKey(userId: string): string {
+function storageKey(userId: string, symbol: ReplaySymbol = 'XAUUSD'): string {
   if (!userId) throw new Error('A signed-in user is required for Replay storage.');
-  return encodeURIComponent(userId);
+  const key = encodeURIComponent(userId);
+  return symbol === 'XAUUSD' ? key : `${key}:symbol:${symbol}`;
 }
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -26,21 +27,21 @@ function openDatabase(): Promise<IDBDatabase> {
   });
 }
 
-export async function saveCandles(userId: string, candles: Candle[]): Promise<void> {
+export async function saveCandles(userId: string, candles: Candle[], symbol: ReplaySymbol = 'XAUUSD'): Promise<void> {
   const database = await openDatabase();
   await new Promise<void>((resolve, reject) => {
     const transaction = database.transaction(CANDLE_STORE, 'readwrite');
-    transaction.objectStore(CANDLE_STORE).put(candles, `active:${storageKey(userId)}`);
+    transaction.objectStore(CANDLE_STORE).put(candles, `active:${storageKey(userId, symbol)}`);
     transaction.oncomplete = () => resolve();
     transaction.onerror = () => reject(transaction.error ?? new Error('Could not save historical candles locally.'));
   });
   database.close();
 }
 
-export async function loadCandles(userId: string): Promise<Candle[]> {
+export async function loadCandles(userId: string, symbol: ReplaySymbol = 'XAUUSD'): Promise<Candle[]> {
   const database = await openDatabase();
   const result = await new Promise<Candle[]>((resolve, reject) => {
-    const request = database.transaction(CANDLE_STORE, 'readonly').objectStore(CANDLE_STORE).get(`active:${storageKey(userId)}`);
+    const request = database.transaction(CANDLE_STORE, 'readonly').objectStore(CANDLE_STORE).get(`active:${storageKey(userId, symbol)}`);
     request.onsuccess = () => resolve(Array.isArray(request.result) ? request.result as Candle[] : []);
     request.onerror = () => reject(request.error ?? new Error('Could not restore local candles.'));
   });
@@ -48,8 +49,8 @@ export async function loadCandles(userId: string): Promise<Candle[]> {
   return result;
 }
 
-export function saveSession(userId: string, session: PersistedSession): void {
-  localStorage.setItem(`${SESSION_KEY}:${storageKey(userId)}`, JSON.stringify(session));
+export function saveSession(userId: string, session: PersistedSession, symbol: ReplaySymbol = 'XAUUSD'): void {
+  localStorage.setItem(`${SESSION_KEY}:${storageKey(userId, symbol)}`, JSON.stringify(session));
 }
 
 export async function importLegacyReplay(userId: string): Promise<boolean> {
@@ -92,8 +93,8 @@ export async function importLegacyReplay(userId: string): Promise<boolean> {
   }
 }
 
-export function loadSession(userId: string): PersistedSession | undefined {
-  const raw = localStorage.getItem(`${SESSION_KEY}:${storageKey(userId)}`);
+export function loadSession(userId: string, symbol: ReplaySymbol = 'XAUUSD'): PersistedSession | undefined {
+  const raw = localStorage.getItem(`${SESSION_KEY}:${storageKey(userId, symbol)}`);
   if (!raw) return undefined;
   try {
     const parsed = JSON.parse(raw) as Partial<PersistedSession>;
@@ -101,7 +102,7 @@ export function loadSession(userId: string): PersistedSession | undefined {
     const chartPanes = Array.isArray(parsed.settings.chartPanes) ? parsed.settings.chartPanes.map(pane => ({ ...pane, chartAppearance: restoreChartAppearance(pane.chartAppearance), indicators: restoreIndicators(pane) })) : [];
     const partial = parsed.replayPartial;
     const replayPartial = partial && Number.isInteger(partial.index) && partial.index === parsed.settings.cursor + 1 && Number.isFinite(partial.progress) && partial.progress >= 0 && partial.progress < 1 && Array.isArray(partial.startTrades) ? partial : null;
-    return { settings: { ...parsed.settings, chartAppearance: restoreChartAppearance(parsed.settings.chartAppearance), chartPanes, indicators: restoreIndicators(parsed.settings) }, trades: parsed.trades, fileName: typeof parsed.fileName === 'string' ? parsed.fileName : '', replayPartial };
+    return { settings: { ...parsed.settings, chartAppearance: restoreChartAppearance(parsed.settings.chartAppearance), chartPanes, indicators: restoreIndicators(parsed.settings) }, trades: parsed.trades, fileName: typeof parsed.fileName === 'string' ? parsed.fileName : '', sourceType: parsed.sourceType === 'imported' ? 'imported' : 'simulated', replayPartial };
   } catch {
     return undefined;
   }

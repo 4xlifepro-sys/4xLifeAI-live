@@ -11,7 +11,7 @@ const sections: { name: Section; icon: typeof Eye }[] = [
   { name: 'Trading', icon: Crosshair },
 ];
 
-export function ChartSettings({ appearance, onApply, onClose }: { appearance: ChartAppearance; onApply: (value: ChartAppearance) => void; onClose: () => void }) {
+export function ChartSettings({ symbol, appearance, onApply, onClose }: { symbol: string; appearance: ChartAppearance; onApply: (value: ChartAppearance) => void; onClose: () => void }) {
   const [draft, setDraft] = useState<ChartAppearance>(() => ({ ...appearance }));
   const [section, setSection] = useState<Section>('Symbol');
   useEffect(() => {
@@ -24,7 +24,7 @@ export function ChartSettings({ appearance, onApply, onClose }: { appearance: Ch
   const color = (key: 'bodyUp' | 'bodyDown' | 'borderUp' | 'borderDown' | 'wickUp' | 'wickDown' | 'background' | 'gridColor', label: string) => <input type="color" aria-label={label} title={label} value={draft[key]} onChange={event => set(key, event.target.value)} />;
   return <div className="chart-settings-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <div className="chart-settings-dialog" role="dialog" aria-modal="true" aria-labelledby="chart-settings-title">
-      <header className="chart-settings-header"><div><h2 id="chart-settings-title">Chart settings</h2><small>XAUUSD · selected chart</small></div><button type="button" aria-label="Close chart settings" onClick={onClose}><X size={17} /></button></header>
+      <header className="chart-settings-header"><div><h2 id="chart-settings-title">Chart settings</h2><small>{symbol} · selected chart</small></div><button type="button" aria-label="Close chart settings" onClick={onClose}><X size={17} /></button></header>
       <div className="chart-settings-layout">
         <nav className="chart-settings-nav" aria-label="Chart settings sections">{sections.map(({ name, icon: Icon }) => <button type="button" key={name} className={section === name ? 'is-selected' : ''} aria-pressed={section === name} onClick={() => setSection(name)}><Icon size={15} /><span>{name}</span></button>)}</nav>
         <div className="chart-settings-content">

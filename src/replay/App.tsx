@@ -7,10 +7,12 @@ import {
 import { GoldChart } from './components/GoldChart';
 import {
   aggregateCandles, DEFAULT_SETTINGS, entryFill, exitFill, floatingPnl, formatMoney, formatPrice,
-  inferTimeframe, TIMEFRAMES, timeframeSeconds, type Candle, type DataSet, type PendingKind,
+  inferTimeframe, REPLAY_SYMBOLS, TIMEFRAMES, timeframeSeconds, type Candle, type DataSet, type PendingKind, type ReplaySymbol,
   type ChartPaneSettings, type Settings, type Side, type Trade,
 } from './domain';
-import { parseGoldCsv } from './lib/csv';
+import { defaultSimulation, exportSimulatedCsv, importSimulatedCsv, simulationParameters } from './lib/simulatedCandles';
+import { importReplayM1Csv } from './lib/importedCandles';
+import { bidEntryPrice, bidExitPrice, bidFloatingPnl, processBidCandle } from './lib/bidAsk';
 import { loadCandles, loadSession, saveCandles, saveSession, type ReplayPartial } from './lib/persistence';
 import { advanceMinuteTrades, missingMinutes, partialMinute, processPriceMovement, replayBucket } from './lib/replay';
 import { DEFAULT_BOTTOM_EMA_SELL } from './lib/bottomEmaSell';
@@ -111,12 +113,21 @@ function IconButton({ title, active, disabled, onClick, children }: { title: str
 }
 
 function App({ userId }: { userId: string }) {
-  const saved = useMemo(() => loadSession(userId), [userId]);
+  const [symbol, setSymbol] = useState<ReplaySymbol>('XAUUSD');
+  const [showPrevious, setShowPrevious] = useState(false);
+  const hasPrevious = useMemo(() => Boolean(loadSession(userId)), [userId]);
+  return <ReplayWorkspace key={`${userId}:${symbol}:${showPrevious}`} userId={userId} symbol={symbol} onSymbolChange={next => { setShowPrevious(false); setSymbol(next); }} showPrevious={showPrevious} hasPrevious={hasPrevious} onTogglePrevious={() => setShowPrevious(current => !current)} />;
+}
+
+function ReplayWorkspace({ userId, symbol, onSymbolChange, showPrevious, hasPrevious, onTogglePrevious }: { userId: string; symbol: ReplaySymbol; onSymbolChange: (symbol: ReplaySymbol) => void; showPrevious: boolean; hasPrevious: boolean; onTogglePrevious: () => void }) {
+  const simulationUserId = `simulation-v1:${userId}`;
+  const saved = useMemo(() => loadSession(showPrevious ? userId : simulationUserId, symbol), [simulationUserId, symbol, showPrevious, userId]);
   const [settings, setSettings] = useState<Settings>(saved ? { ...DEFAULT_SETTINGS, ...saved.settings, speed: SPEEDS.includes(saved.settings.speed) ? saved.settings.speed : 1, bottomEmaSell: { ...DEFAULT_BOTTOM_EMA_SELL, ...saved.settings.bottomEmaSell }, playing: false } : DEFAULT_SETTINGS);
   const [replayPartial, setReplayPartial] = useState<ReplayPartial | null>(saved?.replayPartial ?? null);
   const [dataSet, setDataSet] = useState<DataSet | null>(null);
   const [trades, setTrades] = useState<Trade[]>(saved?.trades ?? []);
   const [fileName, setFileName] = useState(saved?.fileName ?? '');
+  const [sourceType, setSourceType] = useState<'simulated' | 'imported'>(showPrevious ? 'imported' : saved?.sourceType ?? (symbol === 'XAUUSD' ? 'simulated' : 'imported'));
   const [isImporting, setIsImporting] = useState(false);
   const [notice, setNotice] = useState('');
   const [editingBalance, setEditingBalance] = useState(false);
@@ -155,6 +166,8 @@ function App({ userId }: { userId: string }) {
     });
   };
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const dataOperationRef = useRef(0);
+  const persistenceAvailableRef = useRef(true);
   const workspaceRef = useRef<HTMLElement>(null);
   const chartWrapRef = useRef<HTMLDivElement>(null);
   const chartGridRef = useRef<HTMLDivElement>(null);
@@ -175,8 +188,8 @@ function App({ userId }: { userId: string }) {
   const blockedGapRef = useRef<number | null>(null);
   const legacyAccumulatorRef = useRef(0);
   const lastFrameRef = useRef<number | null>(null);
-  const sessionRef = useRef({ settings, trades, fileName, replayPartial });
-  sessionRef.current = { settings, trades, fileName, replayPartial };
+  const sessionRef = useRef({ settings, trades, fileName, sourceType, replayPartial });
+  sessionRef.current = { settings, trades, fileName, sourceType, replayPartial };
 
   useEffect(() => {
     if (!showIndicators) return;
@@ -193,23 +206,66 @@ function App({ userId }: { userId: string }) {
   }, [showIndicators]);
 
   useEffect(() => {
-    void loadCandles(userId).then(candles => {
-      if (!candles.length) return;
-      setDataSet(current => current ?? { candles, name: fileName || 'Saved XAUUSD data', timeframe: inferTimeframe(candles), pricePrecision: settings.pricePrecision, rowsSkipped: 0, duplicateRows: 0, otherSymbolRows: 0, gapCount: 0 });
-    }).catch(() => setNotice('Could not restore locally saved gold candles. Import the CSV again.'));
-  }, [fileName, userId]);
+    let cancelled = false;
+    const operation = dataOperationRef.current;
+    void (async () => {
+      let candles: Candle[] = [];
+      try { candles = await loadCandles(showPrevious ? userId : simulationUserId, symbol); }
+      catch {
+        persistenceAvailableRef.current = false;
+        if (!cancelled) setNotice(saved?.fileName ? 'Could not restore saved candles. Import your CSV again.' : symbol === 'XAUUSD' ? 'Simulated candles are available for this session only.' : 'Browser storage is unavailable. Imported candles will be available for this session only.');
+        if (saved?.fileName) return;
+      }
+      if (cancelled || operation !== dataOperationRef.current) return;
+      if (showPrevious) {
+        if (candles.length) setDataSet({ candles, name: saved?.fileName || 'Previous Replay data', timeframe: inferTimeframe(candles), pricePrecision: saved?.settings.pricePrecision ?? 3, rowsSkipped: 0, duplicateRows: 0, otherSymbolRows: 0, gapCount: 0 });
+        setNotice('Previous session is read-only. Your original data remains saved; export trade history or return to current Replay to import a CSV.');
+        return;
+      }
+      if (saved?.fileName) {
+        try {
+          if (candles.length && saved.sourceType === 'imported') {
+            if (symbol === 'XAUUSD' && !candles.every(candle => typeof candle.spread === 'number' && Number.isFinite(candle.spread) && candle.spread >= 0)) {
+              setNotice('Your saved CSV predates spread support. Reimport it to continue with correct practice prices.');
+              return;
+            }
+            setDataSet({ candles, name: saved.fileName, timeframe: 'M1', pricePrecision: symbol === 'XAUUSD' ? Math.max(3, saved.settings.pricePrecision) : saved.settings.pricePrecision, rowsSkipped: 0, duplicateRows: 0, otherSymbolRows: 0, gapCount: 0 });
+            return;
+          }
+          if (symbol === 'XAUUSD' && candles.length && simulationParameters(saved.fileName)) {
+            setDataSet(importSimulatedCsv(exportSimulatedCsv(candles), saved.fileName));
+            return;
+          }
+        } catch {
+          setNotice('Saved candles could not be restored. Import your CSV again.');
+          return;
+        }
+        setNotice('Saved candles are unavailable. Import your CSV again.');
+        return;
+      }
+      if (symbol !== 'XAUUSD') return;
+      const dataset = defaultSimulation();
+      setDataSet(dataset);
+      setFileName(dataset.name);
+      setSettings(current => ({ ...current, pricePrecision: 3 }));
+      try { await saveCandles(simulationUserId, dataset.candles, symbol); }
+      catch { persistenceAvailableRef.current = false; if (!cancelled) setNotice('Simulated candles are available for this session only.'); }
+    })();
+    return () => { cancelled = true; };
+  }, [simulationUserId, symbol]);
 
   useEffect(() => {
-    if (settings.playing) return;
-    try { saveSession(userId, { settings: { ...settings, playing: false }, trades, fileName, replayPartial }); }
+    if (showPrevious || settings.playing || !persistenceAvailableRef.current) return;
+    try { saveSession(simulationUserId, { settings: { ...settings, playing: false }, trades, fileName, sourceType, replayPartial }, symbol); }
     catch { setNotice('Browser storage is full. Remove a large dataset and import a smaller file.'); }
-  }, [settings, trades, fileName, replayPartial, userId]);
+  }, [settings, trades, fileName, sourceType, replayPartial, userId]);
 
   useEffect(() => {
-    if (!settings.playing) return;
+    if (showPrevious || !settings.playing) return;
     const interval = window.setInterval(() => {
       const current = sessionRef.current;
-      try { saveSession(userId, { ...current, settings: { ...current.settings, playing: false } }); }
+      if (!persistenceAvailableRef.current) return;
+      try { saveSession(simulationUserId, { ...current, settings: { ...current.settings, playing: false } }, symbol); }
       catch { setNotice('Browser storage is full. Remove a large dataset and import a smaller file.'); }
     }, 1000);
     return () => window.clearInterval(interval);
@@ -250,7 +306,8 @@ function App({ userId }: { userId: string }) {
   const visibleCandles = chartData[0]?.candles ?? [];
   const currentCandle = visibleCandles.at(-1);
   const activeCandle = chartData[activePaneIndex]?.candles.at(-1);
-  const floating = trades.reduce((total, trade) => total + (trade.status === 'open' && currentCandle ? floatingPnl(trade, currentCandle.close, settings.spread, settings.slippage, settings.contractSize) - trade.realizedPnl : 0), 0);
+  const activeSpread = sourceType === 'imported' ? sourceCandle?.spread ?? 0 : settings.spread;
+  const floating = trades.reduce((total, trade) => total + (trade.status === 'open' && currentCandle ? (sourceType === 'imported' ? bidFloatingPnl(trade, currentCandle.close, activeSpread) : floatingPnl(trade, currentCandle.close, settings.spread, settings.slippage, settings.contractSize)) - trade.realizedPnl : 0), 0);
   const closedTrades = trades.filter(trade => trade.status === 'closed');
   const realized = trades.reduce((total, trade) => total + (trade.status === 'closed' ? trade.pnl ?? 0 : trade.realizedPnl), 0);
   const wins = closedTrades.filter(trade => (trade.pnl ?? 0) > 0);
@@ -274,9 +331,9 @@ function App({ userId }: { userId: string }) {
   }, 0) / closedTrades.length : 0;
   const equityPoints = drawEquityCurve(trades);
 
-  const smoothReplay = ['M1', 'M5', 'M15', 'H1'].includes(activeChart.timeframe);
+  const smoothReplay = sourceType === 'simulated' && symbol === 'XAUUSD' && ['M1', 'M5', 'M15', 'H1', 'H4'].includes(activeChart.timeframe);
   const advanceReplay = (minuteBudget: number, legacy = false) => {
-    if (!dataSet?.candles.length) return;
+    if (showPrevious || !dataSet?.candles.length) return;
     const candles = dataSet.candles;
     let index = cursorRef.current;
     let partial = partialRef.current;
@@ -305,7 +362,7 @@ function App({ userId }: { userId: string }) {
         blockedGapRef.current = null;
         tradeSnapshots.current.set(index, nextTrades);
         if (legacy) {
-          nextTrades = applyMovement(nextTrades, processCandle(nextTrades, candle, settings.spread, settings.slippage), nextIndex);
+          if (symbol === 'XAUUSD') nextTrades = applyMovement(nextTrades, sourceType === 'imported' ? processBidCandle(nextTrades, candle) : processCandle(nextTrades, candle, settings.spread, settings.slippage), nextIndex);
           index = nextIndex;
           tradeSnapshots.current.set(index, nextTrades);
           remaining -= 1;
@@ -363,6 +420,7 @@ function App({ userId }: { userId: string }) {
   }, []);
 
   const seekBackward = (target: number) => {
+    if (showPrevious) return;
     const index = Math.max(0, target);
     let next = partialRef.current && index === cursorRef.current ? partialRef.current.startTrades : tradeSnapshots.current.get(index);
     if (!next) {
@@ -384,7 +442,7 @@ function App({ userId }: { userId: string }) {
   };
 
   const seekTo = (target: number) => {
-    if (!dataSet) return;
+    if (showPrevious || !dataSet) return;
     const index = Math.max(0, Math.min(target, dataSet.candles.length - 1));
     setSettings(current => ({ ...current, playing: false }));
     if (index <= cursorRef.current) seekBackward(index);
@@ -416,40 +474,62 @@ function App({ userId }: { userId: string }) {
     advanceReplay(last - current - (partialRef.current?.progress ?? 0));
   };
 
+  const activateDataSet = async (parsed: DataSet, nextSource: 'simulated' | 'imported') => {
+    let storageWarning = '';
+    try {
+      await saveCandles(simulationUserId, parsed.candles, symbol);
+      persistenceAvailableRef.current = true;
+    } catch {
+      persistenceAvailableRef.current = false;
+      storageWarning = ' Candles are available for this session only; browser storage is unavailable.';
+    }
+    setDataSet(parsed);
+    setSourceType(nextSource);
+    setFileName(parsed.name);
+    setTrades([]);
+    tradesRef.current = [];
+    cursorRef.current = 0;
+    partialRef.current = null;
+    setReplayPartial(null);
+    baselineCursor.current = 0;
+    baselineTrades.current = [];
+    legacyTradeIds.current.clear();
+    allowedGapRef.current = null;
+    blockedGapRef.current = null;
+    tradeSnapshots.current.clear();
+    tradeSnapshots.current.set(0, []);
+    setSettings(current => ({ ...current, cursor: 0, timeframe: parsed.timeframe, chartPanes: current.chartPanes.map(pane => ({ ...pane, timeframe: timeframeSeconds(pane.timeframe) < timeframeSeconds(parsed.timeframe) ? parsed.timeframe : pane.timeframe })), pricePrecision: parsed.pricePrecision, playing: false }));
+    const gaps = parsed.gapCount ? ` ${parsed.gapCount} missing minutes detected; gaps are not filled.` : '';
+    setNotice(`${nextSource === 'simulated' ? 'Simulated' : 'Imported CSV'}: ${parsed.candles.length.toLocaleString()} candles loaded locally.${gaps}${storageWarning}`);
+  };
+
   const loadFile = async (file?: File) => {
     if (!file) return;
+    if (tradesRef.current.length && !window.confirm('Importing a new dataset clears the current practice trades. Continue?')) {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+    dataOperationRef.current += 1;
     setIsImporting(true);
     setNotice('');
     try {
-      const parsed = parseGoldCsv(await file.text(), file.name);
-      let storageWarning = '';
-      try {
-        await saveCandles(userId, parsed.candles);
-      } catch {
-        storageWarning = ' Candles loaded for this session only; browser storage is unavailable.';
-      }
-      setDataSet(parsed);
-      setFileName(file.name);
-      setTrades([]);
-      tradesRef.current = [];
-      cursorRef.current = 0;
-      partialRef.current = null;
-      setReplayPartial(null);
-      baselineCursor.current = 0;
-      baselineTrades.current = [];
-      legacyTradeIds.current.clear();
-      allowedGapRef.current = null;
-      blockedGapRef.current = null;
-      tradeSnapshots.current.clear();
-      tradeSnapshots.current.set(0, []);
-      setSettings(current => ({ ...current, cursor: 0, timeframe: parsed.timeframe, chartPanes: current.chartPanes.map(pane => ({ ...pane, timeframe: timeframeSeconds(pane.timeframe) < timeframeSeconds(parsed.timeframe) ? parsed.timeframe : pane.timeframe })), pricePrecision: parsed.pricePrecision, playing: false }));
-      setNotice(`${parsed.candles.length.toLocaleString()} candles loaded · ${parsed.rowsSkipped} invalid · ${parsed.duplicateRows} duplicate · ${parsed.otherSymbolRows} non-gold row(s) skipped · ${parsed.gapCount} missing interval(s).${storageWarning}`);
+      const parsed = importReplayM1Csv(await file.text(), file.name, symbol);
+      await activateDataSet(parsed, 'imported');
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not read this CSV file.');
     } finally {
       setIsImporting(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
+  };
+
+  const useSimulated = async () => {
+    if (tradesRef.current.length && !window.confirm('Switching datasets clears the current practice trades. Continue?')) return;
+    dataOperationRef.current += 1;
+    setIsImporting(true);
+    try { await activateDataSet(defaultSimulation(), 'simulated'); }
+    catch { setNotice('Could not generate simulated candles.'); }
+    finally { setIsImporting(false); }
   };
 
   const setCursorFromDate = (value: string) => {
@@ -473,7 +553,7 @@ function App({ userId }: { userId: string }) {
     const isPending = settings.orderKind !== 'market';
     const requestedPrice = Number(settings.pendingPrice);
     const rawEntry = isPending && Number.isFinite(requestedPrice) && requestedPrice > 0 ? requestedPrice : currentCandle.close;
-    const entryPrice = isPending ? rawEntry : entryFill(rawEntry, side, settings.spread, settings.slippage);
+    const entryPrice = isPending ? rawEntry : sourceType === 'imported' ? bidEntryPrice(rawEntry, side, activeSpread) : entryFill(rawEntry, side, settings.spread, settings.slippage);
     const requestedSl = Number(settings.stopLoss);
     const requestedTp = Number(settings.takeProfit);
     const stopLoss = snapStop(side, entryPrice, requestedSl);
@@ -495,7 +575,7 @@ function App({ userId }: { userId: string }) {
     updateTrades(current => current.map(item => {
       if (item.id !== trade.id || item.status !== 'open') return item;
       const lotsToClose = item.remainingLots * fraction;
-      const price = exitFill(currentCandle.close, item.side, settings.spread, settings.slippage);
+      const price = sourceType === 'imported' ? bidExitPrice(currentCandle.close, item.side, activeSpread) : exitFill(currentCandle.close, item.side, settings.spread, settings.slippage);
       const direction = item.side === 'buy' ? 1 : -1;
       const segmentPnl = (price - item.entryPrice) * direction * lotsToClose * item.contractSize;
       const remainingLots = item.remainingLots - lotsToClose;
@@ -521,13 +601,23 @@ function App({ userId }: { userId: string }) {
     setDrawMode(false);
   };
 
+  const exportCandles = () => {
+    if (!dataSet) return;
+    const blob = new Blob([exportSimulatedCsv(dataSet.candles)], { type: 'text/csv' });
+    const anchor = document.createElement('a');
+    anchor.href = URL.createObjectURL(blob);
+    anchor.download = dataSet.name;
+    anchor.click();
+    URL.revokeObjectURL(anchor.href);
+  };
+
   const exportTrades = () => {
     const headers = ['side', 'status', 'order_type', 'lots', 'entry', 'stop_loss', 'take_profit', 'exit', 'pnl', 'opened_at_utc', 'closed_at_utc'];
     const rows = trades.map(trade => [trade.side, trade.status, trade.orderKind, trade.lots, trade.entryPrice, trade.stopLoss ?? '', trade.takeProfit ?? '', trade.exitPrice ?? '', trade.pnl ?? '', new Date(trade.openedAt * 1000).toISOString(), trade.closedAt ? new Date(trade.closedAt * 1000).toISOString() : '']);
     const blob = new Blob([[headers, ...rows].map(row => row.join(',')).join('\r\n')], { type: 'text/csv' });
     const anchor = document.createElement('a');
     anchor.href = URL.createObjectURL(blob);
-    anchor.download = '4xlife-xauusd-trades.csv';
+    anchor.download = `4xlife-xauusd-${sourceType === 'simulated' ? 'SIMULATED' : 'CSV'}-practice-trades.csv`;
     anchor.click();
     URL.revokeObjectURL(anchor.href);
   };
@@ -604,7 +694,7 @@ function App({ userId }: { userId: string }) {
           <span className="brand-mark"><span>4X</span><i /></span>
           <span className="brand-word"><b>4XLIFE</b><small>REPLAY</small></span>
         </a>
-        <div className="topbar-center">        <span className="desk-dot" /> PERSONAL DESK <span className="topbar-divider" /> GOLD ONLY</div>
+        <div className="topbar-center">        <span className="desk-dot" /> PERSONAL DESK <span className="topbar-divider" /> {sourceType === 'simulated' ? 'SIMULATED REPLAY' : 'CSV REPLAY'}</div>
         <div className="topbar-right">
           <span className="local-badge"><ShieldCheck size={13} /> LOCAL WORKSPACE</span>
           <button className="settings-trigger" type="button" aria-label="Open execution settings" onClick={() => { if (orderMinimized) { setOrderMinimized(false); setShowSettings(true); } else setShowSettings(value => !value); }}><Settings2 size={16} /></button>
@@ -613,17 +703,20 @@ function App({ userId }: { userId: string }) {
       </header>
 
       <section className="market-strip">
-        <div className="instrument-lock"><span className="gold-stamp"><Landmark size={16} /></span><div><strong>XAUUSD</strong><small>GOLD / U.S. DOLLAR <span className="lock-indicator">· INSTRUMENT LOCKED</span></small></div></div>
-        <div className="market-data"><small>REPLAY PRICE</small><strong>{marketPrice === undefined ? '—' : formatPrice(marketPrice, settings.pricePrecision)}</strong></div>
+        <div className="instrument-lock"><span className="gold-stamp"><Landmark size={16} /></span><div><label htmlFor="replay-symbol">SYMBOL</label><select id="replay-symbol" aria-label="Replay symbol" value={symbol} onChange={event => onSymbolChange(event.target.value as ReplaySymbol)}>{REPLAY_SYMBOLS.map(item => <option key={item} value={item}>{item}</option>)}</select></div></div>
+        <div className="market-data"><small>{sourceType === 'simulated' ? 'SIMULATED PRICE' : 'IMPORTED BID'}</small><strong>{marketPrice === undefined ? '—' : formatPrice(marketPrice, settings.pricePrecision)}</strong></div>
         <div className="market-data market-change"><small>LAST CANDLE</small><strong className={currentCandle && currentCandle.close >= currentCandle.open ? 'positive' : 'negative'}>{currentCandle ? `${currentCandle.close >= currentCandle.open ? '+' : ''}${formatPrice(currentCandle.close - currentCandle.open, settings.pricePrecision)}` : '—'}</strong></div>
-        <div className="market-clock"><Clock3 size={14} /><span>{partialCandle || sourceCandle ? dayLabel((partialCandle ?? sourceCandle)!.time) : 'Import a gold CSV to start'}</span></div>
-        <button className="import-button" type="button" onClick={() => fileInputRef.current?.click()} disabled={isImporting}><Upload size={14} /> {isImporting ? 'IMPORTING' : dataSet ? 'REPLACE DATA' : 'IMPORT GOLD CSV'}</button>
+        <div className="market-clock"><Clock3 size={14} /><span>{partialCandle || sourceCandle ? dayLabel((partialCandle ?? sourceCandle)!.time) : 'No replay data'}</span></div>
+        {symbol === 'XAUUSD' && hasPrevious && <button className="import-button" type="button" onClick={onTogglePrevious}>{showPrevious ? 'RETURN TO CURRENT REPLAY' : 'VIEW PREVIOUS SESSION'}</button>}
+        <button className="import-button" type="button" onClick={exportCandles} disabled={showPrevious || !dataSet || sourceType !== 'simulated'}><Download size={14} /> EXPORT SIMULATED CSV</button>
+        <button className="import-button" type="button" onClick={() => fileInputRef.current?.click()} disabled={showPrevious || isImporting}><Upload size={14} /> {isImporting ? 'IMPORTING' : 'IMPORT CSV'}</button>
+        {symbol === 'XAUUSD' && !showPrevious && (!dataSet || sourceType === 'imported') && <button className="import-button" type="button" onClick={() => void useSimulated()} disabled={isImporting}>USE SIMULATED</button>}
         <input ref={fileInputRef} className="file-input" type="file" accept=".csv,text/csv" onChange={event => void loadFile(event.target.files?.[0])} />
       </section>
 
       {notice && <div className="notice" role="status"><span><Check size={14} /> {notice}</span><button type="button" aria-label="Dismiss notice" onClick={() => setNotice('')}><X size={14} /></button></div>}
 
-      <section className="metric-strip" aria-label="Performance summary">
+      {symbol === 'XAUUSD' && !showPrevious && <section className="metric-strip" aria-label="Performance summary">
         <Metric label="TOTAL TRADES" value={String(closedTrades.length)} detail={`${wins.length} winners · ${losses.length} losers`} />
         <Metric label="NET P&L" value={formatMoney(realized + floating)} tone={realized + floating >= 0 ? 'green' : 'red'} detail={`${trades.filter(trade => trade.status === 'open').length} open positions`} />
         <Metric label="WIN RATE" value={closedTrades.length ? `${winRate.toFixed(1)}%` : '—'} detail={`${wins.length}W / ${losses.length}L`} />
@@ -641,7 +734,7 @@ function App({ userId }: { userId: string }) {
             <div><button type="button" onClick={() => setEditingBalance(false)}>Cancel</button><button type="submit">Save</button></div>
           </form>}
         </div>
-      </section>
+      </section>}
 
       <section ref={workspaceRef} className={`workspace${orderMinimized ? ' workspace--order-minimized' : ''}`} id="workspace" style={{ '--order-width': orderWidth === null ? undefined : `${orderWidth}px`, '--chart-height': chartHeight === null ? undefined : `${chartHeight}px` } as CSSProperties}>
         <div className="chart-column">
@@ -669,57 +762,57 @@ function App({ userId }: { userId: string }) {
               <button ref={indicatorButtonRef} type="button" className={`indicators-trigger${showIndicators ? ' is-open' : ''}`} aria-label="Indicators" aria-expanded={showIndicators} aria-controls="indicators-menu" onClick={() => { setShowLayouts(false); setIndicatorEditingId(null); setShowIndicators(value => !value); }}><ChartNoAxesCombined size={15} /> Indicators {activeChart.indicators.length > 0 && <span className="indicator-count" aria-label={`${activeChart.indicators.length} active indicators`}>{activeChart.indicators.length}</span>} <ChevronDown size={13} /></button>
               <span className="toolbar-separator" />
               <IconButton title="Chart settings" onClick={() => { setShowLayouts(false); setShowIndicators(false); setShowChartSettings(true); }}><Settings2 size={15} /></IconButton>
-              <IconButton title="Draw support or resistance line" active={drawMode} onClick={() => setDrawMode(value => !value)}><Crosshair size={15} /></IconButton>
+              {symbol === 'XAUUSD' && <IconButton title="Draw support or resistance line" active={drawMode} onClick={() => setDrawMode(value => !value)}><Crosshair size={15} /></IconButton>}
               {activeChart.levels.length > 0 && <details className="levels-picker"><summary title="Manage support and resistance lines" aria-label="Manage support and resistance lines">S/R <span>{activeChart.levels.length}</span></summary><div className="levels-menu" aria-label="Support and resistance lines"><strong>Support / resistance</strong><small>Remove a line from the selected chart.</small>{activeChart.levels.map(level => <div className="levels-row" key={level.id}><span>{level.label}</span><button type="button" title={`Remove ${level.label}`} aria-label={`Remove ${level.label}`} onClick={() => updatePane(activePaneIndex, pane => ({ ...pane, levels: pane.levels.filter(item => item.id !== level.id) }))}><X size={14} /></button></div>)}</div></details>}
-              <IconButton title="XAUUSD Replay Chart · reset replay and clear trades" onClick={() => { setSettings(current => ({ ...current, cursor: 0, playing: false })); setTrades([]); tradesRef.current = []; cursorRef.current = 0; partialRef.current = null; setReplayPartial(null); baselineCursor.current = 0; baselineTrades.current = []; legacyTradeIds.current.clear(); allowedGapRef.current = null; blockedGapRef.current = null; tradeSnapshots.current.clear(); tradeSnapshots.current.set(0, []); }}><RotateCcw size={15} /></IconButton>
+              <IconButton title={`${symbol} Replay Chart · reset replay and clear trades`} disabled={showPrevious} onClick={() => { setSettings(current => ({ ...current, cursor: 0, playing: false })); setTrades([]); tradesRef.current = []; cursorRef.current = 0; partialRef.current = null; setReplayPartial(null); baselineCursor.current = 0; baselineTrades.current = []; legacyTradeIds.current.clear(); allowedGapRef.current = null; blockedGapRef.current = null; tradeSnapshots.current.clear(); tradeSnapshots.current.set(0, []); }}><RotateCcw size={15} /></IconButton>
             </div>
             {showIndicators && <IndicatorsPanel key={`${activePaneIndex}:${indicatorEditingId ?? 'library'}`} menuRef={indicatorMenuRef} active={activeChart.indicators} initialEditingId={indicatorEditingId} onChange={updateIndicators} onCustomSettings={indicator => { setBottomSettingsId(indicator.instanceId); setShowIndicators(false); }} onClose={() => { setShowIndicators(false); indicatorButtonRef.current?.focus(); }} />}
           </div>
-          <div className="chart-caption"><span><span className="legend-dot gold" /> XAUUSD <span className="candle-period">· {activeChart.timeframe} · {dataSet?.name ?? 'AWAITING GOLD DATA'}{layoutCount > 1 ? ` · CHART ${activePaneIndex + 1}` : ''}</span></span>{activeAppearance.showOhlc && <span className="ohlc-strip">{activeCandle ? <>O <b>{formatPrice(activeCandle.open, activeAppearance.precision === 'default' ? settings.pricePrecision : activeAppearance.precision)}</b> H <b>{formatPrice(activeCandle.high, activeAppearance.precision === 'default' ? settings.pricePrecision : activeAppearance.precision)}</b> L <b>{formatPrice(activeCandle.low, activeAppearance.precision === 'default' ? settings.pricePrecision : activeAppearance.precision)}</b> C <b>{formatPrice(activeCandle.close, activeAppearance.precision === 'default' ? settings.pricePrecision : activeAppearance.precision)}</b></> : 'OHLC VALUES WILL APPEAR AFTER IMPORT'}</span>}</div>
+          <div className="chart-caption"><span><span className="legend-dot gold" /> {symbol} <span className="candle-period">· {activeChart.timeframe} · {sourceType === 'simulated' ? 'SIMULATED' : 'IMPORTED CSV'}{layoutCount > 1 ? ` · CHART ${activePaneIndex + 1}` : ''}</span></span>{activeAppearance.showOhlc && <span className="ohlc-strip">{activeCandle ? <>O <b>{formatPrice(activeCandle.open, activeAppearance.precision === 'default' ? settings.pricePrecision : activeAppearance.precision)}</b> H <b>{formatPrice(activeCandle.high, activeAppearance.precision === 'default' ? settings.pricePrecision : activeAppearance.precision)}</b> L <b>{formatPrice(activeCandle.low, activeAppearance.precision === 'default' ? settings.pricePrecision : activeAppearance.precision)}</b> C <b>{formatPrice(activeCandle.close, activeAppearance.precision === 'default' ? settings.pricePrecision : activeAppearance.precision)}</b></> : 'OHLC VALUES WILL APPEAR AFTER IMPORT'}</span>}</div>
           <div ref={chartWrapRef} className="chart-wrap">
             {visibleCandles.length ? <div ref={chartGridRef} className={`chart-grid${layoutCount === 1 ? ' chart-grid--single' : ''}`} style={{ gridTemplateColumns: layoutCount === 2 && layoutMode === 'columns' ? `minmax(260px, ${chartSplit.columns}fr) minmax(260px, ${1 - chartSplit.columns}fr)` : `repeat(${layoutColumns(layoutCount, layoutMode)}, minmax(${layoutCount === 1 ? 0 : 260}px, 1fr))`, gridTemplateRows: layoutCount === 2 && layoutMode === 'rows' ? `minmax(220px, ${chartSplit.rows}fr) minmax(220px, ${1 - chartSplit.rows}fr)` : `repeat(${layoutRows(layoutCount, layoutMode)}, minmax(${layoutCount === 1 ? 0 : 220}px, 1fr))` }}>{chartData.map(({ candles, completed, history, timeframe }, index) => { const pane = { ...paneSettings(settings, index), timeframe }; return <div key={index} style={layoutCount === 2 ? (layoutMode === 'rows' ? { gridColumn: 1, gridRow: index + 1 } : { gridColumn: index + 1, gridRow: 1 }) : layoutPosition(layoutCount, layoutMode, index)} className={`chart-pane${activePaneIndex === index ? ' is-active' : ''}`} onPointerDownCapture={() => { if (activePaneIndex !== index) { setActivePane(index); setBottomSettingsId(null); setDrawMode(false); } }}>
-              {layoutCount > 1 && <div className="chart-pane-label">XAUUSD · {pane.timeframe} <span>CHART {index + 1}</span></div>}
-              <GoldChart sourceCandles={sourcePrefix} appearance={pane.chartAppearance ?? DEFAULT_CHART_APPEARANCE} active={activePaneIndex === index} candles={candles} indicatorCandles={history} completedCandles={completed} indicators={pane.indicators} onIndicatorVisibilityChange={instanceId => updatePane(index, current => ({ ...current, indicators: current.indicators.map(indicator => indicator.instanceId === instanceId ? { ...indicator, visible: !indicator.visible } : indicator) }))} onIndicatorSettings={indicator => { setShowLayouts(false); if (indicator.id === 'bottomEmaSell') { setShowIndicators(false); setBottomSettingsId(indicator.instanceId); } else { setBottomSettingsId(null); setIndicatorEditingId(indicator.instanceId); setShowIndicators(true); } }} onIndicatorRemove={instanceId => { if (bottomSettingsId === instanceId) setBottomSettingsId(null); updatePane(index, current => ({ ...current, indicators: current.indicators.filter(indicator => indicator.instanceId !== instanceId) })); }} levels={pane.levels} trades={trades} lots={settings.lots} contractSize={settings.contractSize} drawings={pane.drawings} onDrawingsChange={update => updatePane(index, current => ({ ...current, drawings: typeof update === 'function' ? update(current.drawings) : update }))} timeframe={pane.timeframe} pricePrecision={pane.chartAppearance?.precision === undefined || pane.chartAppearance.precision === 'default' ? settings.pricePrecision : pane.chartAppearance.precision} drawMode={drawMode && activePaneIndex === index} onAddLevel={price => addLevel(index, price)} onTradeLevelsChange={updateTradeLevels} />
-            </div>})}{layoutCount === 2 && (layoutMode === 'columns' || layoutMode === 'rows') && <button type="button" role="separator" aria-label="Resize charts" aria-orientation={layoutMode === 'columns' ? 'vertical' : 'horizontal'} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(chartSplit[layoutMode] * 100)} className={`chart-split-handle chart-split-handle--${layoutMode}`} title={`Drag ${layoutMode === 'columns' ? 'left or right' : 'up or down'} to resize charts; double-click to reset`} onPointerDown={event => { if (event.button !== 0) return; event.preventDefault(); splitPointerRef.current = event.pointerId; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={event => moveChartSplit(event, layoutMode)} onPointerUp={event => { if (splitPointerRef.current === event.pointerId) { splitPointerRef.current = null; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); } }} onPointerCancel={() => { splitPointerRef.current = null; }} onLostPointerCapture={() => { splitPointerRef.current = null; }} onDoubleClick={() => resizeChartSplit(layoutMode, 0.5)} onKeyDown={event => { const direction = layoutMode === 'columns' ? (event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0) : (event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0); if (direction) { event.preventDefault(); resizeChartSplit(layoutMode, chartSplit[layoutMode] + direction * 0.02); } }}><GripVertical size={16} /></button>}</div> : <div className="chart-empty"><div className="empty-icon"><CandlestickChart size={26} /></div><p className="empty-eyebrow">YOUR GOLD DATA. YOUR RULES.</p><h2>Import historical XAUUSD candles</h2><p>Replay stays blank until you load your own CSV. No sample quotes, generated candles, or third-party feeds.</p><button type="button" className="import-button import-empty" onClick={() => fileInputRef.current?.click()}><Upload size={14} /> CHOOSE CSV FILE</button><span className="csv-schema">TIMESTAMP · OPEN · HIGH · LOW · CLOSE · VOLUME*</span><span className="csv-timestamp-note">*Volume optional · timestamps are treated as UTC when no timezone is included.</span></div>}
+              {layoutCount > 1 && <div className="chart-pane-label">{symbol} · {sourceType === 'simulated' ? 'SIMULATED' : 'IMPORTED CSV'} · {pane.timeframe} <span>CHART {index + 1}</span></div>}
+              <GoldChart symbol={symbol} allowDrawings={symbol === 'XAUUSD'} sourceCandles={sourcePrefix} appearance={pane.chartAppearance ?? DEFAULT_CHART_APPEARANCE} active={activePaneIndex === index} candles={candles} indicatorCandles={history} completedCandles={completed} indicators={pane.indicators} onIndicatorVisibilityChange={instanceId => updatePane(index, current => ({ ...current, indicators: current.indicators.map(indicator => indicator.instanceId === instanceId ? { ...indicator, visible: !indicator.visible } : indicator) }))} onIndicatorSettings={indicator => { setShowLayouts(false); if (indicator.id === 'bottomEmaSell') { setShowIndicators(false); setBottomSettingsId(indicator.instanceId); } else { setBottomSettingsId(null); setIndicatorEditingId(indicator.instanceId); setShowIndicators(true); } }} onIndicatorRemove={instanceId => { if (bottomSettingsId === instanceId) setBottomSettingsId(null); updatePane(index, current => ({ ...current, indicators: current.indicators.filter(indicator => indicator.instanceId !== instanceId) })); }} levels={pane.levels} trades={trades} lots={settings.lots} contractSize={settings.contractSize} drawings={pane.drawings} onDrawingsChange={update => updatePane(index, current => ({ ...current, drawings: typeof update === 'function' ? update(current.drawings) : update }))} timeframe={pane.timeframe} pricePrecision={pane.chartAppearance?.precision === undefined || pane.chartAppearance.precision === 'default' ? settings.pricePrecision : pane.chartAppearance.precision} drawMode={drawMode && activePaneIndex === index} onAddLevel={price => addLevel(index, price)} onTradeLevelsChange={showPrevious ? () => {} : updateTradeLevels} />
+            </div>})}{layoutCount === 2 && (layoutMode === 'columns' || layoutMode === 'rows') && <button type="button" role="separator" aria-label="Resize charts" aria-orientation={layoutMode === 'columns' ? 'vertical' : 'horizontal'} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(chartSplit[layoutMode] * 100)} className={`chart-split-handle chart-split-handle--${layoutMode}`} title={`Drag ${layoutMode === 'columns' ? 'left or right' : 'up or down'} to resize charts; double-click to reset`} onPointerDown={event => { if (event.button !== 0) return; event.preventDefault(); splitPointerRef.current = event.pointerId; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={event => moveChartSplit(event, layoutMode)} onPointerUp={event => { if (splitPointerRef.current === event.pointerId) { splitPointerRef.current = null; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); } }} onPointerCancel={() => { splitPointerRef.current = null; }} onLostPointerCapture={() => { splitPointerRef.current = null; }} onDoubleClick={() => resizeChartSplit(layoutMode, 0.5)} onKeyDown={event => { const direction = layoutMode === 'columns' ? (event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0) : (event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0); if (direction) { event.preventDefault(); resizeChartSplit(layoutMode, chartSplit[layoutMode] + direction * 0.02); } }}><GripVertical size={16} /></button>}</div> : <div className="chart-empty"><div className="empty-icon"><CandlestickChart size={26} /></div><p className="empty-eyebrow">REPLAY DATA</p><h2>{symbol} candles unavailable</h2><p>{symbol === 'XAUUSD' ? 'Import a local CSV or use simulated candles for practice.' : 'Import a local M1 CSV to start chart replay.'}</p></div>}
             {selectedBottomIndicator && <BottomEmaSettings settings={selectedBottomIndicator.params as import('./lib/bottomEmaSell').BottomEmaSellSettings} onSave={params => updateIndicators(activeChart.indicators.map(indicator => indicator.instanceId === selectedBottomIndicator.instanceId ? { ...indicator, params } : indicator))} onClose={() => setBottomSettingsId(null)} />}
           </div>
           <button type="button" className="workspace-resizer workspace-resizer--height" aria-label="Resize chart height" title="Drag up or down to resize the chart" onPointerDown={event => startResize(event, 'height')} onPointerMove={moveResize} onPointerUp={endResize} onPointerCancel={endResize} onKeyDown={event => resizeWithKeyboard(event, 'height')}><GripHorizontal size={16}/></button>
           <div className="replay-dock">
-            <div className="replay-simulation-note">Intraminute movement is simulated from 1-minute OHLC; not actual ticks. M30 and above use the original replay.</div>
+            <div className="replay-simulation-note">{showPrevious ? 'Previous session is read-only. Original candles and trades remain stored in this browser.' : symbol !== 'XAUUSD' ? 'Imported CSV stays in this browser. Source and symbol are not verified. Times without a timezone are read as UTC. Forex chart replay only; practice trading and profit calculations are unavailable.' : sourceType === 'simulated' ? 'SIMULATED prices and intraminute movement. Not historical market data or actual ticks.' : 'Imported CSV stays in this browser. Source and symbol are not verified. Times without a timezone are read as UTC. Candles are Bid; the CSV spread uses 1 point = 0.001, with one spread applied throughout each candle and no additional slippage. real_volume is not used. Candle-based trade results are estimates: if SL and TP both occur in one candle, SL is assumed first; pending-order exits begin on the next candle.'}</div>
             <div className="replay-controls">
-              <IconButton title="Previous candle" disabled={!dataSet || (cursor <= 0 && !replayPartial)} onClick={stepBackward}><StepBack size={17} /></IconButton>
-              <button className={`play-button${settings.playing ? ' is-playing' : ''}`} type="button" disabled={!dataSet || (cursor >= dataSet.candles.length - 1 && !settings.playing)} onClick={() => { if (!settings.playing && blockedGapRef.current !== null) allowedGapRef.current = blockedGapRef.current; setSettings(current => ({ ...current, playing: !current.playing })); }}>{settings.playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}<span>{settings.playing ? 'PAUSE' : 'PLAY'}</span></button>
-              <IconButton title="Next candle" disabled={!dataSet || cursor >= dataSet.candles.length - 1} onClick={stepForward}><StepForward size={17} /></IconButton>
+              <IconButton title="Previous candle" disabled={showPrevious || !dataSet || (cursor <= 0 && !replayPartial)} onClick={stepBackward}><StepBack size={17} /></IconButton>
+              <button className={`play-button${settings.playing ? ' is-playing' : ''}`} type="button" disabled={showPrevious || !dataSet || (cursor >= dataSet.candles.length - 1 && !settings.playing)} onClick={() => { if (!settings.playing && blockedGapRef.current !== null) allowedGapRef.current = blockedGapRef.current; setSettings(current => ({ ...current, playing: !current.playing })); }}>{settings.playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}<span>{settings.playing ? 'PAUSE' : 'PLAY'}</span></button>
+              <IconButton title="Next candle" disabled={showPrevious || !dataSet || cursor >= dataSet.candles.length - 1} onClick={stepForward}><StepForward size={17} /></IconButton>
               <span className="toolbar-separator" />
               <label className="speed-control"><Gauge size={14} /><select aria-label="Replay speed" value={settings.speed} onChange={event => setSettings(current => ({ ...current, speed: Number(event.target.value) }))}>{SPEEDS.map(speed => <option value={speed} key={speed}>{speed}×</option>)}</select><ChevronDown size={12} /></label>
             </div>
-            <div className="timeline-control"><div className="timeline-heading"><span>{partialCandle || sourceCandle ? dayLabel((partialCandle ?? sourceCandle)!.time) : 'NO REPLAY DATE'}</span><span>{dataSet ? `${cursor + 1} / ${dataSet.candles.length} SOURCE BARS` : '0 SOURCE BARS'}</span></div><input aria-label="Replay candle position" type="range" min={0} max={Math.max(0, (dataSet?.candles.length ?? 0) - 1)} value={cursor} disabled={!dataSet} onChange={event => seekTo(Number(event.target.value))} /></div>
-            <label className="date-control"><span>GO TO DATE</span><input type="date" value={dateCovered ? chartDate : ''} min={dateBounds.min} max={dateBounds.max} disabled={!dataSet} onChange={event => setCursorFromDate(event.target.value)} /></label>
+            <div className="timeline-control"><div className="timeline-heading"><span>{partialCandle || sourceCandle ? dayLabel((partialCandle ?? sourceCandle)!.time) : 'NO REPLAY DATE'}</span><span>{dataSet ? `${cursor + 1} / ${dataSet.candles.length} SOURCE BARS` : '0 SOURCE BARS'}</span></div><input aria-label="Replay candle position" type="range" min={0} max={Math.max(0, (dataSet?.candles.length ?? 0) - 1)} value={cursor} disabled={showPrevious || !dataSet} onChange={event => seekTo(Number(event.target.value))} /></div>
+            <label className="date-control"><span>GO TO DATE</span><input type="date" value={dateCovered ? chartDate : ''} min={dateBounds.min} max={dateBounds.max} disabled={showPrevious || !dataSet} onChange={event => setCursorFromDate(event.target.value)} /></label>
           </div>
         </div>
 
-        {orderMinimized ? <button type="button" className="order-restore" aria-label="Open order panel" title="Open order panel" onClick={() => setOrderMinimized(false)}><PanelRightOpen size={17} /><span>NEW ORDER</span></button> : <>
+        {showPrevious ? <aside className="order-panel"><div className="panel-heading"><h2>Previous session</h2></div><p className="execution-note">This session is read-only. Return to current Replay to place practice orders.</p></aside> : symbol !== 'XAUUSD' ? <aside className="order-panel"><div className="panel-heading"><h2>Chart replay</h2></div><p className="execution-note">Forex trading and profit calculations are unavailable for now.</p></aside> : orderMinimized ? <button type="button" className="order-restore" aria-label="Open order panel" title="Open order panel" onClick={() => setOrderMinimized(false)}><PanelRightOpen size={17} /><span>NEW ORDER</span></button> : <>
         <button type="button" className="workspace-resizer workspace-resizer--width" aria-label="Resize chart width" title="Drag left or right to resize the chart" onPointerDown={event => startResize(event, 'width')} onPointerMove={moveResize} onPointerUp={endResize} onPointerCancel={endResize} onKeyDown={event => resizeWithKeyboard(event, 'width')}><GripVertical size={16}/></button>
         <aside ref={orderPanelRef} className="order-panel">
           <div className="panel-heading"><div><span className="panel-kicker">EXECUTION</span><h2>New order</h2></div><div className="order-heading-actions"><button className="text-icon-button" type="button" aria-label="Execution settings" title="Execution settings" onClick={() => setShowSettings(value => !value)}><SlidersHorizontal size={15} /></button><button className="text-icon-button" type="button" aria-label="Minimize order panel" title="Minimize order panel" onClick={() => setOrderMinimized(true)}><PanelRightClose size={16} /></button></div></div>
           <div className="order-kind-tabs"><button type="button" className={settings.orderKind === 'market' ? 'is-selected' : ''} onClick={() => setSettings(current => ({ ...current, orderKind: 'market' }))}>MARKET</button><button type="button" className={settings.orderKind !== 'market' ? 'is-selected' : ''} onClick={() => setSettings(current => ({ ...current, orderKind: current.pendingKind }))}>PENDING</button></div>
           {settings.orderKind !== 'market' && <div className="form-row"><label htmlFor="pending-kind">PENDING TYPE</label><select id="pending-kind" value={settings.pendingKind} onChange={event => setSettings(current => ({ ...current, pendingKind: event.target.value as PendingKind, orderKind: event.target.value as PendingKind }))}><option value="limit">Limit</option><option value="stop">Stop</option></select></div>}
-          <div className="price-ticket"><span>REPLAY PRICE</span><strong>{marketPrice === undefined ? '—' : formatPrice(marketPrice, settings.pricePrecision)}</strong><small>{partialCandle ? 'SIMULATED INTRAMINUTE PRICE' : `CSV CLOSE · ${settings.timeframe}`}</small></div>
+          <div className="price-ticket"><span>{sourceType === 'simulated' ? 'SIMULATED PRICE' : 'IMPORTED BID'}</span><strong>{marketPrice === undefined ? '—' : formatPrice(marketPrice, settings.pricePrecision)}</strong><small>{partialCandle ? 'SIMULATED INTRAMINUTE PRICE' : `${sourceType === 'simulated' ? 'SIMULATED' : 'IMPORTED'} CLOSE · ${settings.timeframe}`}</small></div>
           {settings.orderKind !== 'market' && <NumberField label="ORDER PRICE" value={settings.pendingPrice} placeholder="e.g. 2,330.00" onChange={value => setSettings(current => ({ ...current, pendingPrice: value }))} />}
           <NumberField label="POSITION SIZE" value={String(settings.lots)} suffix="LOTS" min="0.01" step="0.01" onChange={value => setSettings(current => ({ ...current, lots: Math.max(0.01, Number(value) || 0.01) }))} />
           <div className="order-fields-grid"><NumberField label="STOP LOSS" value={settings.stopLoss} placeholder="Price" onChange={value => setSettings(current => ({ ...current, stopLoss: value }))} /><NumberField label="TAKE PROFIT" value={settings.takeProfit} placeholder="Price" onChange={value => setSettings(current => ({ ...current, takeProfit: value }))} /></div>
           <div className="risk-summary"><span>RISK / REWARD</span><strong>{(() => { const entry = settings.orderKind === 'market' ? marketPrice : Number(settings.pendingPrice); const sl = Number(settings.stopLoss); const tp = Number(settings.takeProfit); const risk = Math.abs(entry! - sl); return entry && sl && tp && risk ? `1 : ${(Math.abs(tp - entry!) / risk).toFixed(2)}` : '—'; })()}</strong></div>
-          <div className="side-buttons"><button type="button" className="sell-button" disabled={!currentCandle} onClick={() => placeTrade('sell')}><ArrowDownRight size={16} /><span>SELL</span><small>{marketPrice === undefined ? 'XAUUSD' : formatPrice(marketPrice, settings.pricePrecision)}</small></button><button type="button" className="buy-button" disabled={!currentCandle} onClick={() => placeTrade('buy')}><ArrowUpRight size={16} /><span>BUY</span><small>{marketPrice === undefined ? 'XAUUSD' : formatPrice(marketPrice, settings.pricePrecision)}</small></button></div>
+          <div className="side-buttons"><button type="button" className="sell-button" disabled={!currentCandle} onClick={() => placeTrade('sell')}><ArrowDownRight size={16} /><span>SELL</span><small>{marketPrice === undefined ? 'XAUUSD' : formatPrice(marketPrice, settings.pricePrecision)}</small></button><button type="button" className="buy-button" disabled={!currentCandle} onClick={() => placeTrade('buy')}><ArrowUpRight size={16} /><span>BUY</span><small>{marketPrice === undefined ? 'XAUUSD' : formatPrice(sourceType === 'imported' ? bidEntryPrice(marketPrice, 'buy', activeSpread) : marketPrice, settings.pricePrecision)}</small></button></div>
           <p className="execution-note"><ShieldCheck size={12} /> SIMULATED ONLY · NO LIVE ORDERS</p>
-          {showSettings && <div className="execution-settings"><div className="settings-title"><span>EXECUTION COSTS</span><button type="button" aria-label="Close execution settings" onClick={() => setShowSettings(false)}><X size={14} /></button></div><NumberField label="CONTRACT SIZE (OZ / LOT)" value={String(settings.contractSize)} min="0.01" step="0.01" onChange={value => setSettings(current => ({ ...current, contractSize: Math.max(0.01, Number(value) || 0.01) }))} /><NumberField label="SPREAD ($ / OZ)" value={String(settings.spread)} min="0" step="0.01" onChange={value => setSettings(current => ({ ...current, spread: Math.max(0, Number(value) || 0) }))} /><NumberField label="SLIPPAGE ($ / OZ)" value={String(settings.slippage)} min="0" step="0.01" onChange={value => setSettings(current => ({ ...current, slippage: Math.max(0, Number(value) || 0) }))} /></div>}
+          {showSettings && <div className="execution-settings"><div className="settings-title"><span>EXECUTION COSTS</span><button type="button" aria-label="Close execution settings" onClick={() => setShowSettings(false)}><X size={14} /></button></div><NumberField label="CONTRACT SIZE (OZ / LOT)" value={String(settings.contractSize)} min="0.01" step="0.01" onChange={value => setSettings(current => ({ ...current, contractSize: Math.max(0.01, Number(value) || 0.01) }))} /><NumberField label={sourceType === 'imported' ? 'CSV SPREAD ($ / OZ)' : 'SPREAD ($ / OZ)'} value={String(sourceType === 'imported' ? activeSpread : settings.spread)} disabled={sourceType === 'imported'} min="0" step="0.001" onChange={value => setSettings(current => ({ ...current, spread: Math.max(0, Number(value) || 0) }))} /><NumberField label="SLIPPAGE ($ / OZ)" value={String(sourceType === 'imported' ? 0 : settings.slippage)} disabled={sourceType === 'imported'} min="0" step="0.01" onChange={value => setSettings(current => ({ ...current, slippage: Math.max(0, Number(value) || 0) }))} /></div>}
         </aside>
         </>}
-        {showChartSettings && <ChartSettings key={activePaneIndex} appearance={activeAppearance} onClose={() => setShowChartSettings(false)} onApply={appearance => { updatePane(activePaneIndex, pane => ({ ...pane, chartAppearance: appearance })); setShowChartSettings(false); }} />}
+        {showChartSettings && <ChartSettings symbol={symbol} key={activePaneIndex} appearance={activeAppearance} onClose={() => setShowChartSettings(false)} onApply={appearance => { updatePane(activePaneIndex, pane => ({ ...pane, chartAppearance: appearance })); setShowChartSettings(false); }} />}
       </section>
 
-      <section className="lower-grid">
+      {symbol === 'XAUUSD' && <section className="lower-grid">
         <div className="panel-card trade-panel">
-          <div className="panel-card-heading"><div className="trade-tabs"><button type="button" className={activeTab === 'positions' ? 'is-selected' : ''} onClick={() => setActiveTab('positions')}>POSITIONS <span>{trades.filter(trade => trade.status !== 'closed').length}</span></button><button type="button" className={activeTab === 'history' ? 'is-selected' : ''} onClick={() => setActiveTab('history')}>HISTORY <span>{closedTrades.length}</span></button></div><div className="panel-heading-actions"><button type="button" className="subtle-button" disabled={!trades.length} onClick={exportTrades}><Download size={13} /> EXPORT</button><button type="button" className="subtle-button" disabled={!trades.length} onClick={() => { if (window.confirm('Reset all positions and replay trades?')) { updateTrades(() => []); tradeSnapshots.current.clear(); tradeSnapshots.current.set(cursorRef.current, []); baselineCursor.current = cursorRef.current; baselineTrades.current = []; legacyTradeIds.current.clear(); } }}><RotateCcw size={13} /> RESET</button></div></div>
+          <div className="panel-card-heading"><div className="trade-tabs"><button type="button" className={activeTab === 'positions' ? 'is-selected' : ''} onClick={() => setActiveTab('positions')}>POSITIONS <span>{trades.filter(trade => trade.status !== 'closed').length}</span></button><button type="button" className={activeTab === 'history' ? 'is-selected' : ''} onClick={() => setActiveTab('history')}>HISTORY <span>{closedTrades.length}</span></button></div><div className="panel-heading-actions"><button type="button" className="subtle-button" disabled={!trades.length} onClick={exportTrades}><Download size={13} /> EXPORT</button><button type="button" className="subtle-button" disabled={showPrevious || !trades.length} onClick={() => { if (window.confirm('Reset all positions and replay trades?')) { updateTrades(() => []); tradeSnapshots.current.clear(); tradeSnapshots.current.set(cursorRef.current, []); baselineCursor.current = cursorRef.current; baselineTrades.current = []; legacyTradeIds.current.clear(); } }}><RotateCcw size={13} /> RESET</button></div></div>
           {visibleTrades.length ? (
             <div className="table-scroll">
               <table>
@@ -729,8 +822,10 @@ function App({ userId }: { userId: string }) {
                     <TradeRow
                       key={trade.id}
                       trade={trade}
+                      readOnly={showPrevious}
                       currentPrice={marketPrice}
-                      spread={settings.spread}
+                      spread={activeSpread}
+                      useBidPrices={sourceType === 'imported'}
                       slippage={settings.slippage}
                       contractSize={settings.contractSize}
                       pricePrecision={settings.pricePrecision}
@@ -748,18 +843,18 @@ function App({ userId }: { userId: string }) {
           ) : (
             <div className="empty-table">
               <span>{activeTab === 'positions' ? 'No open trades or pending orders.' : 'Closed trades appear here after a replay exit.'}</span>
-              <span>Import a CSV, advance the replay, then place a simulated order.</span>
+              <span>Advance the replay, then place a practice order.</span>
             </div>
           )}
         </div>
-        <div className="panel-card analytics-panel">
+        {!showPrevious && <div className="panel-card analytics-panel">
           <div className="panel-card-heading"><div><span className="panel-kicker">PERFORMANCE</span><h2>Equity curve</h2></div><span className="history-chip"><History size={12} /> {closedTrades.length} CLOSED</span></div>
           {equityPoints ? <div className="equity-chart"><div className="equity-scale"><span>{formatMoney(settings.balance + Math.max(realized, 0))}</span><span>{formatMoney(settings.balance)}</span><span>{formatMoney(settings.balance + Math.min(realized, 0))}</span></div><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="Closed-trade equity curve">{equityPoints.map((segment, index) => <g key={index}><polygon points={segment.area} fill={segment.color} fillOpacity=".12"/><polyline points={segment.points} fill="none" stroke={segment.color} strokeWidth="1.3" vectorEffect="non-scaling-stroke"/></g>)}</svg></div> : <div className="equity-empty"><Activity size={19} /><span>Equity builds as trades close.</span></div>}
           <div className="analytics-footer"><span>AVERAGE R</span><strong>{closedTrades.length ? `${averageR >= 0 ? '+' : ''}${averageR.toFixed(2)}R` : '—'}</strong><span>REALIZED P&L</span><strong className={realized >= 0 ? 'positive' : 'negative'}>{formatMoney(realized)}</strong></div>
-        </div>
-      </section>
+        </div>}
+      </section>}
 
-      <footer className="footer"><span><span className="footer-brand">4XLIFE</span> REPLAY <i /> TRADE SMARTER. LIVE BIGGER. <i /> XAUUSD HISTORICAL SIMULATOR</span><span>Historical price data is user-imported and not independently verified. Local browser storage only. Not financial advice.</span><span>Charts powered by <a href="https://www.tradingview.com/lightweight-charts/" target="_blank" rel="noreferrer">TradingView Lightweight Charts</a></span></footer>
+      <footer className="footer"><span><span className="footer-brand">4XLIFE</span> REPLAY <i /> TRADE SMARTER. LIVE BIGGER. <i /> HISTORICAL SIMULATOR</span><span>{sourceType === 'simulated' ? 'SIMULATED prices are independently generated, not historical market data.' : 'Imported CSV data is not verified.'} Local browser storage only. Not financial advice.</span><span>Charts powered by <a href="https://www.tradingview.com/lightweight-charts/" target="_blank" rel="noreferrer">TradingView Lightweight Charts</a></span></footer>
     </main>
   );
 }
@@ -768,13 +863,13 @@ function Metric({ label, value, detail, tone }: { label: string; value: string; 
   return <div className="metric-card"><span>{label}</span><strong className={tone === 'green' ? 'positive' : tone === 'red' ? 'negative' : ''}>{value}</strong><small>{detail}</small></div>;
 }
 
-function NumberField({ label, value, placeholder, suffix, min, step, onChange }: { label: string; value: string; placeholder?: string; suffix?: string; min?: string; step?: string; onChange: (value: string) => void }) {
-  return <label className="form-row"><span>{label}</span><span className="number-input-wrap"><input type="number" min={min} step={step ?? '0.01'} value={value} placeholder={placeholder} onChange={event => onChange(event.target.value)} />{suffix && <small>{suffix}</small>}</span></label>;
+function NumberField({ label, value, placeholder, suffix, min, step, disabled, onChange }: { label: string; value: string; placeholder?: string; suffix?: string; min?: string; step?: string; disabled?: boolean; onChange: (value: string) => void }) {
+  return <label className="form-row"><span>{label}</span><span className="number-input-wrap"><input type="number" min={min} step={step ?? '0.01'} value={value} placeholder={placeholder} disabled={disabled} onChange={event => onChange(event.target.value)} />{suffix && <small>{suffix}</small>}</span></label>;
 }
 
-function TradeRow({ trade, currentPrice, spread, slippage, contractSize, pricePrecision, trailingDistance, onClose, onPartial, onBreakEven, onTrail, onCancel }: { trade: Trade; currentPrice?: number; spread: number; slippage: number; contractSize: number; pricePrecision: number; trailingDistance: number; onClose: () => void; onPartial: () => void; onBreakEven: () => void; onTrail: () => void; onCancel: () => void }) {
-  const pnl = trade.status === 'closed' ? trade.pnl ?? 0 : currentPrice === undefined ? 0 : floatingPnl(trade, currentPrice, spread, slippage, contractSize);
-  return <tr><td><span className="gold-mini">Au</span> XAUUSD</td><td><span className={`side-pill ${trade.side}`}>{trade.side.toUpperCase()}</span><small className="row-subtext">{trade.orderKind.toUpperCase()}</small></td><td>{trade.remainingLots.toFixed(2)}<small className="row-subtext">LOTS</small></td><td>{formatPrice(trade.entryPrice, pricePrecision)}</td><td><span className="sl-cell">{trade.stopLoss ? formatPrice(trade.stopLoss, pricePrecision) : '—'}</span><small className="row-subtext">{trade.takeProfit ? formatPrice(trade.takeProfit, pricePrecision) : '—'}</small></td><td>{new Date(trade.openedAt * 1000).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })}<small className="row-subtext">UTC</small></td><td><span className={`status-pill ${trade.status}`}>{trade.status}</span></td><td className={pnl >= 0 ? 'positive' : 'negative'}>{trade.status === 'pending' ? '—' : formatMoney(pnl)}</td><td><div className="row-actions">{trade.status === 'open' ? <><button type="button" title="Close full position" onClick={onClose}><X size={13} /></button><button type="button" title="Close half" onClick={onPartial}><Minus size={13} /></button><button type="button" title="Move stop to breakeven" onClick={onBreakEven}><Crosshair size={13} /></button><button type="button" title={`Toggle ${trailingDistance} trailing stop`} onClick={onTrail}><Activity size={13} /></button></> : trade.status === 'pending' ? <button type="button" title="Cancel pending order" onClick={onCancel}><X size={13} /></button> : <span className="row-subtext">CLOSED</span>}</div></td></tr>;
+function TradeRow({ trade, currentPrice, spread, slippage, useBidPrices, readOnly, contractSize, pricePrecision, trailingDistance, onClose, onPartial, onBreakEven, onTrail, onCancel }: { trade: Trade; currentPrice?: number; spread: number; slippage: number; useBidPrices: boolean; readOnly: boolean; contractSize: number; pricePrecision: number; trailingDistance: number; onClose: () => void; onPartial: () => void; onBreakEven: () => void; onTrail: () => void; onCancel: () => void }) {
+  const pnl = trade.status === 'closed' ? trade.pnl ?? 0 : currentPrice === undefined ? 0 : useBidPrices ? bidFloatingPnl(trade, currentPrice, spread) : floatingPnl(trade, currentPrice, spread, slippage, contractSize);
+  return <tr><td><span className="gold-mini">Au</span> XAUUSD</td><td><span className={`side-pill ${trade.side}`}>{trade.side.toUpperCase()}</span><small className="row-subtext">{trade.orderKind.toUpperCase()}</small></td><td>{trade.remainingLots.toFixed(2)}<small className="row-subtext">LOTS</small></td><td>{formatPrice(trade.entryPrice, pricePrecision)}</td><td><span className="sl-cell">{trade.stopLoss ? formatPrice(trade.stopLoss, pricePrecision) : '—'}</span><small className="row-subtext">{trade.takeProfit ? formatPrice(trade.takeProfit, pricePrecision) : '—'}</small></td><td>{new Date(trade.openedAt * 1000).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })}<small className="row-subtext">UTC</small></td><td><span className={`status-pill ${trade.status}`}>{trade.status}</span></td><td className={pnl >= 0 ? 'positive' : 'negative'}>{trade.status === 'pending' || (readOnly && trade.status === 'open') ? '—' : formatMoney(pnl)}</td><td><div className="row-actions">{readOnly ? <span className="row-subtext">READ ONLY</span> : trade.status === 'open' ? <><button type="button" title="Close full position" onClick={onClose}><X size={13} /></button><button type="button" title="Close half" onClick={onPartial}><Minus size={13} /></button><button type="button" title="Move stop to breakeven" onClick={onBreakEven}><Crosshair size={13} /></button><button type="button" title={`Toggle ${trailingDistance} trailing stop`} onClick={onTrail}><Activity size={13} /></button></> : trade.status === 'pending' ? <button type="button" title="Cancel pending order" onClick={onCancel}><X size={13} /></button> : <span className="row-subtext">CLOSED</span>}</div></td></tr>;
 }
 
 export default App;

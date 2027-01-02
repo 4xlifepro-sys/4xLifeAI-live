@@ -37,6 +37,8 @@ const showRecentCandles = (chart: IChartApi, candleCount: number) => {
 };
 
 type GoldChartProps = {
+  symbol: string;
+  allowDrawings: boolean;
   sourceCandles: Candle[];
   appearance: ChartAppearance;
   active: boolean;
@@ -62,7 +64,7 @@ type GoldChartProps = {
 
 const toChartPoints = (points: IndicatorPoint[], firstTime = -Infinity) => points.filter(point => point.time >= firstTime).map(point => point.value === null ? { time: toChartTime(point.time) } : { time: toChartTime(point.time), value: point.value });
 
-export function GoldChart({ sourceCandles, appearance, active, candles, indicatorCandles, completedCandles, indicators, onIndicatorVisibilityChange, onIndicatorSettings, onIndicatorRemove, levels, trades, lots, contractSize, drawings, onDrawingsChange, timeframe, pricePrecision, drawMode, onAddLevel, onTradeLevelsChange }: GoldChartProps) {
+export function GoldChart({ symbol, allowDrawings, sourceCandles, appearance, active, candles, indicatorCandles, completedCandles, indicators, onIndicatorVisibilityChange, onIndicatorSettings, onIndicatorRemove, levels, trades, lots, contractSize, drawings, onDrawingsChange, timeframe, pricePrecision, drawMode, onAddLevel, onTradeLevelsChange }: GoldChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -372,11 +374,11 @@ export function GoldChart({ sourceCandles, appearance, active, candles, indicato
   return (
     <div ref={stageRef} className="chart-stage">
       <div className="chart-main">
-      <div ref={containerRef} className={`chart-canvas${activeTool !== 'cursor' || drawMode ? ' chart-canvas--draw' : ''}`} aria-label={`XAUUSD ${appearance.chartType === 'line' ? 'line' : 'candlestick'} chart`} />
+      <div ref={containerRef} className={`chart-canvas${activeTool !== 'cursor' || drawMode ? ' chart-canvas--draw' : ''}`} aria-label={`${symbol} ${appearance.chartType === 'line' ? 'line' : 'candlestick'} chart`} />
       {indicatorOverlay}
       {sessionOverlays.map(({ indicator, settings, result }) => <SessionRangesOverlay key={indicator.instanceId} chartRef={chartRef} seriesRef={candleRef} candles={candles} timeframe={timeframe} now={sourceCandles.at(-1)?.time ?? 0} width={chartSize.width} height={chartSize.height} settings={settings} result={result} linesOnly={indicator.id === 'sessionTimeLines'} />)}
       {appearance.showTradeLines && <TradeLinesLayer chartRef={chartRef} seriesRef={candleRef} trades={trades} width={chartSize.width} height={chartSize.height} pricePrecision={pricePrecision} interactive={activeTool === 'cursor' && !drawMode} onTradeLevelsChange={onTradeLevelsChange} />}
-      <DrawingLayer active={active} chartRef={chartRef} seriesRef={candleRef} backgroundClickRef={backgroundClickRef} candles={candles} lots={lots} contractSize={contractSize} drawings={drawings} onDrawingsChange={onDrawingsChange} timeframe={timeframe} pricePrecision={pricePrecision} activeTool={activeTool} onActiveToolChange={setActiveTool} width={chartSize.width} height={chartSize.height} revision={chartRevision} />
+      {allowDrawings && <DrawingLayer active={active} chartRef={chartRef} seriesRef={candleRef} backgroundClickRef={backgroundClickRef} candles={candles} lots={lots} contractSize={contractSize} drawings={drawings} onDrawingsChange={onDrawingsChange} timeframe={timeframe} pricePrecision={pricePrecision} activeTool={activeTool} onActiveToolChange={setActiveTool} width={chartSize.width} height={chartSize.height} revision={chartRevision} />}
       {appearance.showIndicatorLegend && indicators.length > 0 && <div className="chart-indicator-legend" aria-label="Chart indicators">
         {!legendCollapsed && <div className="chart-indicator-list">{indicators.map(indicator => {
           const expectedTime = indicator.id === 'bottomEmaSell' ? completedCandles.at(-1)?.time : indicatorCandles.at(-1)?.time;

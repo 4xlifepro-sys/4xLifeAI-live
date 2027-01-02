@@ -52,6 +52,8 @@ button:disabled { cursor: not-allowed !important; opacity: .4; }
 .instrument-lock { display: flex; align-items: center; gap: 12px; min-width: 205px; }
 .gold-stamp { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 6px; border: 1px solid #4a3d23; background: linear-gradient(145deg, #292316, #17150f); color: var(--gold); }
 .instrument-lock div { display: flex; flex-direction: column; gap: 4px; }
+.instrument-lock label { color: #84887e; font: 500 8px var(--mono); letter-spacing: .1em; }
+.instrument-lock select { background: #171a16; color: #f1f1ea; border: 1px solid #363b31; border-radius: 4px; padding: 4px; font: 700 14px var(--mono); }
 .instrument-lock strong { font: 700 15px var(--mono); letter-spacing: .05em; color: #f1f1ea; }
 .instrument-lock small { color: #84887e; font: 500 8px var(--mono); letter-spacing: .1em; }
 .lock-indicator { color: #b49659; }
